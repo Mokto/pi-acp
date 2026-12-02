@@ -115,7 +115,6 @@ export function buildSessionConfigOptions(
   usage: PlanUsage | null = null,
   compactAt: number | null = null
 ): SessionConfigOption[] {
-  // Zed 1.29+ draws the first option next to Send, so the bar reads right to left.
   const options: SessionConfigOption[] = []
 
   if (thinking.availableModes.length) {

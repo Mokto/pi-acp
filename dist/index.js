@@ -1084,6 +1084,8 @@ function buildPlanUsageOption(usage, currentProvider = null, now = /* @__PURE__ 
     type: "select",
     id: PLAN_USAGE_CONFIG_ID,
     name: "Plan usage",
+    // Not a mode: takes Zed's empty mode slot so it stays in the composer bar (AGENTS.md#client-information).
+    category: "mode",
     description: "Subscription limits per provider, for the whole account. The button follows the current model and shows the limit closest to running out, unless you pick one.",
     currentValue: pickApplies ? pickedLimit.value : AUTOMATIC,
     options: [

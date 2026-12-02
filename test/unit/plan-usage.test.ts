@@ -116,6 +116,7 @@ test('plan usage: Automatic comes first, mirrors the limit closest to running ou
   assert.match(automatic?.options[0]?.description ?? '', /closest to running out/)
   assert.equal(o.currentValue, 'automatic')
   assert.equal(shown(o), 'Weekly · 78%')
+  assert.equal(o.category, 'mode')
 })
 
 test("plan usage: the button follows the current model; a pick chooses among that provider's limits", () => {
