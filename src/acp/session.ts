@@ -108,7 +108,7 @@ const CONFIRM_PERMISSION_OPTIONS: PermissionOption[] = [
   { optionId: 'yes', name: 'Yes', kind: 'allow_once' },
   { optionId: 'no', name: 'No', kind: 'reject_once' }
 ]
-const EXTENSION_UI_RAW_INPUT_KEYS = ['title', 'message', 'options', 'placeholder', 'prefill'] as const
+const EXTENSION_UI_RAW_INPUT_KEYS = ['title', 'options', 'placeholder', 'prefill'] as const
 const CHOICE_OPTION_PREFIX = 'choice-'
 
 function findUniqueLineNumber(text: string, needle: string): number | undefined {
@@ -2284,6 +2284,7 @@ export class PiAcpSession {
 function extensionUiToolCall(id: string, ev: PiRpcEvent) {
   const method = stringProp(ev, 'method') ?? 'ui'
   const title = stringProp(ev, 'title') ?? `Pi ${method}`
+  const message = stringProp(ev, 'message')
   const rawInput: Record<string, unknown> = { method }
 
   for (const key of EXTENSION_UI_RAW_INPUT_KEYS) {
@@ -2295,7 +2296,10 @@ function extensionUiToolCall(id: string, ev: PiRpcEvent) {
     title,
     kind: 'other' as const,
     status: 'pending' as const,
-    rawInput
+    rawInput,
+    ...(message && {
+      content: [{ type: 'content', content: { type: 'text', text: message } }] satisfies ToolCallContent[]
+    })
   }
 }
 
