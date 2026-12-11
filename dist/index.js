@@ -1662,7 +1662,7 @@ var CONFIRM_PERMISSION_OPTIONS = [
   { optionId: "yes", name: "Yes", kind: "allow_once" },
   { optionId: "no", name: "No", kind: "reject_once" }
 ];
-var EXTENSION_UI_RAW_INPUT_KEYS = ["title", "message", "options", "placeholder", "prefill"];
+var EXTENSION_UI_RAW_INPUT_KEYS = ["title", "options", "placeholder", "prefill"];
 var CHOICE_OPTION_PREFIX = "choice-";
 function findUniqueLineNumber(text, needle) {
   if (!needle) return void 0;
@@ -3389,6 +3389,7 @@ ${message}` }
 function extensionUiToolCall(id, ev) {
   const method = stringProp(ev, "method") ?? "ui";
   const title = stringProp(ev, "title") ?? `Pi ${method}`;
+  const message = stringProp(ev, "message");
   const rawInput = { method };
   for (const key of EXTENSION_UI_RAW_INPUT_KEYS) {
     if (Object.hasOwn(ev, key)) rawInput[key] = ev[key];
@@ -3398,7 +3399,10 @@ function extensionUiToolCall(id, ev) {
     title,
     kind: "other",
     status: "pending",
-    rawInput
+    rawInput,
+    ...message && {
+      content: [{ type: "content", content: { type: "text", text: message } }]
+    }
   };
 }
 function choiceForm(sessionId, message, options) {
