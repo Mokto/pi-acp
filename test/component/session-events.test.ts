@@ -529,12 +529,18 @@ test('PiAcpSession: handles extension confirm via ACP permission request', async
     id: 'ui-2',
     method: 'confirm',
     title: 'Clear session?',
-    message: 'All messages will be lost.'
+    message: 'To: #dev\n\n*All* <https://x|messages> - lost.'
   })
 
   await new Promise(r => setTimeout(r, 0))
 
   assert.equal(conn.permissionRequests.length, 1)
+  assert.deepEqual((conn.permissionRequests[0] as any).toolCall.content, [
+    {
+      type: 'content',
+      content: { type: 'text', text: 'To: \\#dev  \n  \n\\*All\\* \\<https://x\\|messages\\> \\- lost\\.' }
+    }
+  ])
   assert.deepEqual((conn.permissionRequests[0] as any).options, [
     { optionId: 'yes', name: 'Yes', kind: 'allow_once' },
     { optionId: 'no', name: 'No', kind: 'reject_once' }

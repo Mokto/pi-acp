@@ -2290,13 +2290,29 @@ function extensionUiToolCall(id: string, ev: PiRpcEvent) {
     if (Object.hasOwn(ev, key)) rawInput[key] = ev[key]
   }
 
+  const message = stringProp(ev, 'message')
   return {
     toolCallId: `pi-ui-${id}`,
     title,
     kind: 'other' as const,
     status: 'pending' as const,
-    rawInput
+    rawInput,
+    ...(message
+      ? {
+          content: [
+            { type: 'content', content: { type: 'text', text: literalMarkdown(message) } }
+          ] satisfies ToolCallContent[]
+        }
+      : {})
   }
+}
+
+/** Zed renders the text as Markdown; escape it so a confirm shows exactly what the extension wrote, line breaks included. */
+export function literalMarkdown(text: string): string {
+  return text
+    .split('\n')
+    .map(line => line.trimStart().replace(/[\\`*_{}[\]()#+\-.!<>|~&]/g, '\\$&'))
+    .join('  \n')
 }
 
 /** A pick-one question as radio buttons plus Submit. Zed's permission buttons would all show an "allow" checkmark. */
