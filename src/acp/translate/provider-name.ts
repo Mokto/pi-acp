@@ -5,6 +5,7 @@ const PROVIDER_NAMES: Record<string, string> = {
   google: 'Google',
   openai: 'OpenAI',
   'openai-codex': 'OpenAI Codex',
+  'opencode-go': 'OpenCode Go',
   openrouter: 'OpenRouter',
   xai: 'xAI'
 }
