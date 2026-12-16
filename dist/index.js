@@ -990,6 +990,7 @@ var PROVIDER_NAMES = {
   google: "Google",
   openai: "OpenAI",
   "openai-codex": "OpenAI Codex",
+  "opencode-go": "OpenCode Go",
   openrouter: "OpenRouter",
   xai: "xAI"
 };
