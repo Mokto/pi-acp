@@ -99,6 +99,8 @@ const IDLE_SUMMARY_AFTER_MS = 54 * 60_000
 const PROMPT_CACHE_MS = 60 * 60_000
 // The longest of 208 measured waits for a background summary after a reply was 103 s.
 const HELD_MESSAGE_WAIT_MS = 3 * 60_000
+// Set by the team's bash-background extension while a background job the agent waits on runs.
+const BACKGROUND_JOBS_STATUS_KEY = 'background-jobs'
 const IDLE_COMPACTION_MIN_TOKENS = 150_000
 const MAX_CURSOR_SDK_AUTH_RETRIES = 2
 
@@ -489,6 +491,9 @@ export class PiAcpSession {
   // last assistant message's totalTokens look tiny.
   private peakContextTokens: number = 0
   private readonly extensionStatuses = new Map<string, string>()
+  // The reply settled while background jobs run (the `background-jobs` status is set), so the
+  // client's turn stays open: the job's exit wakes the agent, which continues the same turn.
+  private backgroundHold = false
 
   // Cached `gh pr view` lookup for the footer PR link. Gated on sessionStartBranch
   // (see getPrLinkCached): a session that never changes branch never shells out to
@@ -653,6 +658,9 @@ export class PiAcpSession {
     // pi RPC mode disables slash command expansion, so we do it here.
     const expandedMessage = expandSlashCommand(message, this.fileCommands)
 
+    // A new message ends the wait on background jobs; they still wake the agent when they exit.
+    if (this.backgroundHold) this.answerTurn('end_turn')
+
     const turnPromise = new Promise<StopReason>((resolve, reject) => {
       const queued: QueuedTurn = {
         message: expandedMessage,
@@ -722,6 +730,7 @@ export class PiAcpSession {
     }
 
     this.stopWaitingForSummary?.()
+    if (this.backgroundHold) this.completeTurn('cancelled')
     // Abort the currently running turn (if any). If nothing is running, this is a no-op.
     await this.proc.abort()
   }
@@ -918,7 +927,7 @@ export class PiAcpSession {
   private resetTurnWatchdog(): void {
     if (!this.pendingTurn) return
     this.clearTurnWatchdog()
-    if (this.awaitingUserInput > 0) return
+    if (this.awaitingUserInput > 0 || this.backgroundHold) return
     // Use the longer inference-startup timeout when waiting for the LLM to begin
     // streaming after a turn_end (tool results sent, no tokens yet). Switch back
     // to the normal inactivity timeout once the model starts producing output.
@@ -1208,6 +1217,7 @@ export class PiAcpSession {
     this.inFlightTurn = null
     this.cursorSdkAuthRetries = 0
     this.pendingTurnIsExtensionCommand = false
+    this.backgroundHold = false
   }
 
   /**
@@ -2007,6 +2017,7 @@ export class PiAcpSession {
 
       case 'agent_start': {
         this.inAgentLoop = true
+        this.backgroundHold = false
         this.agentRunError = ''
         this.streamingToolCalls.clear()
         this.resetNarratedToolCallGate()
@@ -2087,6 +2098,16 @@ export class PiAcpSession {
           if (existsSync(getPlanUsageDir())) void this.pushConfigOptionUpdate()
           await this.flushEmits()
           if (nestedInCommand) return
+          if (
+            !turnError &&
+            !this.cancelRequested &&
+            !this.inAgentLoop &&
+            this.extensionStatuses.has(BACKGROUND_JOBS_STATUS_KEY)
+          ) {
+            this.backgroundHold = true
+            this.clearTurnWatchdog()
+            return
+          }
           this.completeTurn(this.cancelRequested ? 'cancelled' : turnError ? 'error' : 'end_turn')
         })()
         break
@@ -2176,6 +2197,8 @@ export class PiAcpSession {
       const text = stringProp(ev, 'statusText')
       if (text) this.extensionStatuses.set(key, text)
       else this.extensionStatuses.delete(key)
+      if (key === BACKGROUND_JOBS_STATUS_KEY && !text && this.backgroundHold && !this.inAgentLoop)
+        this.completeTurn('end_turn')
       return
     }
 
