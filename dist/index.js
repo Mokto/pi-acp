@@ -1657,6 +1657,7 @@ var CONTEXT_USAGE_TIMEOUT_MS = 2e3;
 var IDLE_SUMMARY_AFTER_MS = 54 * 6e4;
 var PROMPT_CACHE_MS = 60 * 6e4;
 var HELD_MESSAGE_WAIT_MS = 3 * 6e4;
+var BACKGROUND_JOBS_STATUS_KEY = "background-jobs";
 var IDLE_COMPACTION_MIN_TOKENS = 15e4;
 var MAX_CURSOR_SDK_AUTH_RETRIES = 2;
 var CONFIRM_PERMISSION_OPTIONS = [
@@ -1967,6 +1968,9 @@ var PiAcpSession = class _PiAcpSession {
   // last assistant message's totalTokens look tiny.
   peakContextTokens = 0;
   extensionStatuses = /* @__PURE__ */ new Map();
+  // The reply settled while background jobs run (the `background-jobs` status is set), so the
+  // client's turn stays open: the job's exit wakes the agent, which continues the same turn.
+  backgroundHold = false;
   // Cached `gh pr view` lookup for the footer PR link. Gated on sessionStartBranch
   // (see getPrLinkCached): a session that never changes branch never shells out to
   // gh, so a branch with a pre-existing PR from earlier work doesn't get reported
@@ -2078,6 +2082,7 @@ var PiAcpSession = class _PiAcpSession {
       });
     }
     const expandedMessage = expandSlashCommand(message, this.fileCommands);
+    if (this.backgroundHold) this.answerTurn("end_turn");
     const turnPromise = new Promise((resolve5, reject) => {
       const queued = {
         message: expandedMessage,
@@ -2128,6 +2133,7 @@ var PiAcpSession = class _PiAcpSession {
       });
     }
     this.stopWaitingForSummary?.();
+    if (this.backgroundHold) this.completeTurn("cancelled");
     await this.proc.abort();
   }
   wasCancelRequested() {
@@ -2278,7 +2284,7 @@ var PiAcpSession = class _PiAcpSession {
   resetTurnWatchdog() {
     if (!this.pendingTurn) return;
     this.clearTurnWatchdog();
-    if (this.awaitingUserInput > 0) return;
+    if (this.awaitingUserInput > 0 || this.backgroundHold) return;
     const ms = this.inferenceStartup ? this.inferenceStartupMs() : this.turnInactivityMs();
     this.turnWatchdog = setTimeout(() => {
       void this.handleTurnWatchdog();
@@ -2514,6 +2520,7 @@ Cursor SDK API key rejected \u2014 retrying (${this.cursorSdkAuthRetries}/${MAX_
     this.inFlightTurn = null;
     this.cursorSdkAuthRetries = 0;
     this.pendingTurnIsExtensionCommand = false;
+    this.backgroundHold = false;
   }
   /**
    * Sends pi the model or thinking picked during the reply, then compacts or starts the next queued message.
@@ -3177,6 +3184,7 @@ ${formatAutoRetryMessage(ev)}` }
       }
       case "agent_start": {
         this.inAgentLoop = true;
+        this.backgroundHold = false;
         this.agentRunError = "";
         this.streamingToolCalls.clear();
         this.resetNarratedToolCallGate();
@@ -3233,6 +3241,11 @@ ${formatAutoRetryMessage(ev)}` }
           if (existsSync5(getPlanUsageDir())) void this.pushConfigOptionUpdate();
           await this.flushEmits();
           if (nestedInCommand) return;
+          if (!turnError && !this.cancelRequested && !this.inAgentLoop && this.extensionStatuses.has(BACKGROUND_JOBS_STATUS_KEY)) {
+            this.backgroundHold = true;
+            this.clearTurnWatchdog();
+            return;
+          }
           this.completeTurn(this.cancelRequested ? "cancelled" : turnError ? "error" : "end_turn");
         })();
         break;
@@ -3305,6 +3318,8 @@ ${message}` }
       const text = stringProp(ev, "statusText");
       if (text) this.extensionStatuses.set(key, text);
       else this.extensionStatuses.delete(key);
+      if (key === BACKGROUND_JOBS_STATUS_KEY && !text && this.backgroundHold && !this.inAgentLoop)
+        this.completeTurn("end_turn");
       return;
     }
     if (method === "notify") {
