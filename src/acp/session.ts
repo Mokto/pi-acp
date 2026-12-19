@@ -1523,6 +1523,13 @@ export class PiAcpSession {
     return { file: state.sessionFile, id: state.sessionId }
   }
 
+  /** The jobs ended without waking the agent: the held reply gets its footer and ends. */
+  private async endBackgroundHold(): Promise<void> {
+    await this.maybeEmitTokenStats()
+    await this.flushEmits()
+    if (this.backgroundHold && !this.inAgentLoop) this.completeTurn('end_turn')
+  }
+
   private async maybeEmitTokenStats(): Promise<void> {
     if (process.env.PI_ACP_SHOW_TOKEN_USAGE === 'false') return
     const debug = process.env.PI_ACP_DEBUG_TOKEN_USAGE === 'true'
@@ -2094,11 +2101,10 @@ export class PiAcpSession {
         // the ACP `session/prompt` request.
         this.settledFooter = (async () => {
           await this.flushEmits()
-          await this.maybeEmitTokenStats()
           if (existsSync(getPlanUsageDir())) void this.pushConfigOptionUpdate()
-          await this.flushEmits()
-          if (nestedInCommand) return
+          // No footer while held: in Zed it reads as the end of the reply.
           if (
+            !nestedInCommand &&
             !turnError &&
             !this.cancelRequested &&
             !this.inAgentLoop &&
@@ -2106,8 +2112,12 @@ export class PiAcpSession {
           ) {
             this.backgroundHold = true
             this.clearTurnWatchdog()
+            void this.pushUsageUpdate()
             return
           }
+          await this.maybeEmitTokenStats()
+          await this.flushEmits()
+          if (nestedInCommand) return
           this.completeTurn(this.cancelRequested ? 'cancelled' : turnError ? 'error' : 'end_turn')
         })()
         break
@@ -2198,7 +2208,7 @@ export class PiAcpSession {
       if (text) this.extensionStatuses.set(key, text)
       else this.extensionStatuses.delete(key)
       if (key === BACKGROUND_JOBS_STATUS_KEY && !text && this.backgroundHold && !this.inAgentLoop)
-        this.completeTurn('end_turn')
+        void this.endBackgroundHold()
       return
     }
 
