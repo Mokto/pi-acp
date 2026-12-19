@@ -1658,6 +1658,7 @@ var IDLE_SUMMARY_AFTER_MS = 54 * 6e4;
 var PROMPT_CACHE_MS = 60 * 6e4;
 var HELD_MESSAGE_WAIT_MS = 3 * 6e4;
 var BACKGROUND_JOBS_STATUS_KEY = "background-jobs";
+var BACKGROUND_JOBS_LIST_STATUS_KEY = "background-jobs-list";
 var IDLE_COMPACTION_MIN_TOKENS = 15e4;
 var MAX_CURSOR_SDK_AUTH_RETRIES = 2;
 var CONFIRM_PERMISSION_OPTIONS = [
@@ -1947,6 +1948,7 @@ var PiAcpSession = class _PiAcpSession {
   // stays Idle. An in-progress Plan is the spinner Zed still draws in that state
   // (activity bar). Skipped while the agent's own plan is showing, which it would overwrite.
   liveTurnPlanActive = false;
+  jobsPlanActive = false;
   plan = null;
   planToolCallIds = /* @__PURE__ */ new Set();
   // True while the in-flight turn is a recognised extension command (e.g. /trip-plan).
@@ -2486,18 +2488,41 @@ Cursor SDK API key rejected \u2014 retrying (${this.cursorSdkAuthRetries}/${MAX_
   showPlan(entries) {
     this.plan = entries;
     this.liveTurnPlanActive = false;
+    this.jobsPlanActive = false;
     this.emit({ sessionUpdate: "plan", entries });
   }
   get currentPlan() {
     return this.plan;
   }
   startLiveTurnIndicator() {
-    if (this.plan?.length) return;
+    if (this.plan?.length || this.jobsPlanActive) return;
     this.liveTurnPlanActive = true;
     this.emit({
       sessionUpdate: "plan",
       entries: [{ content: "Working\u2026", priority: "medium", status: "in_progress" }]
     });
+  }
+  /** Zed's plan panel lists the running background jobs, unless the agent has a plan of its own. */
+  showBackgroundJobs(list) {
+    if (this.plan?.length) return;
+    const names = (list ?? "").split("\n").map((line) => line.replace(/^•\s*/, "").replaceAll("`", "").trim()).filter(Boolean);
+    if (names.length) {
+      this.jobsPlanActive = true;
+      this.liveTurnPlanActive = false;
+      this.emit({
+        sessionUpdate: "plan",
+        entries: names.map((name) => ({
+          content: `Background job: \`${name}\``,
+          priority: "medium",
+          status: "in_progress"
+        }))
+      });
+      return;
+    }
+    if (!this.jobsPlanActive) return;
+    this.jobsPlanActive = false;
+    if (this.inFlightTurn?.showInClient) this.startLiveTurnIndicator();
+    else this.emit({ sessionUpdate: "plan", entries: [] });
   }
   finishLiveTurnIndicator() {
     if (!this.liveTurnPlanActive) return;
@@ -2775,6 +2800,12 @@ ${message}` }
       throw new Error("pi reported no session file");
     return { file: state.sessionFile, id: state.sessionId };
   }
+  /** The jobs ended without waking the agent: the held reply gets its footer and ends. */
+  async endBackgroundHold() {
+    await this.maybeEmitTokenStats();
+    await this.flushEmits();
+    if (this.backgroundHold && !this.inAgentLoop) this.completeTurn("end_turn");
+  }
   async maybeEmitTokenStats() {
     if (process.env.PI_ACP_SHOW_TOKEN_USAGE === "false") return;
     const debug = process.env.PI_ACP_DEBUG_TOKEN_USAGE === "true";
@@ -2816,7 +2847,8 @@ ${message}` }
       parts.push(prNumber ? `[#${prNumber}](${prLink})` : `[PR](${prLink})`);
     }
     parts.push((/* @__PURE__ */ new Date()).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", hour12: false }));
-    parts.push(...this.extensionStatuses.values());
+    for (const [key, text] of this.extensionStatuses)
+      if (key !== BACKGROUND_JOBS_STATUS_KEY && key !== BACKGROUND_JOBS_LIST_STATUS_KEY) parts.push(text);
     if (parts.length)
       this.emit({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: `
 
@@ -3237,15 +3269,16 @@ ${formatAutoRetryMessage(ev)}` }
         const nestedInCommand = this.pendingTurnIsExtensionCommand;
         this.settledFooter = (async () => {
           await this.flushEmits();
-          await this.maybeEmitTokenStats();
           if (existsSync5(getPlanUsageDir())) void this.pushConfigOptionUpdate();
-          await this.flushEmits();
-          if (nestedInCommand) return;
-          if (!turnError && !this.cancelRequested && !this.inAgentLoop && this.extensionStatuses.has(BACKGROUND_JOBS_STATUS_KEY)) {
+          if (!nestedInCommand && !turnError && !this.cancelRequested && !this.inAgentLoop && this.extensionStatuses.has(BACKGROUND_JOBS_STATUS_KEY)) {
             this.backgroundHold = true;
             this.clearTurnWatchdog();
+            void this.pushUsageUpdate();
             return;
           }
+          await this.maybeEmitTokenStats();
+          await this.flushEmits();
+          if (nestedInCommand) return;
           this.completeTurn(this.cancelRequested ? "cancelled" : turnError ? "error" : "end_turn");
         })();
         break;
@@ -3318,8 +3351,9 @@ ${message}` }
       const text = stringProp(ev, "statusText");
       if (text) this.extensionStatuses.set(key, text);
       else this.extensionStatuses.delete(key);
+      if (key === BACKGROUND_JOBS_LIST_STATUS_KEY) this.showBackgroundJobs(text);
       if (key === BACKGROUND_JOBS_STATUS_KEY && !text && this.backgroundHold && !this.inAgentLoop)
-        this.completeTurn("end_turn");
+        void this.endBackgroundHold();
       return;
     }
     if (method === "notify") {
