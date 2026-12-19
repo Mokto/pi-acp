@@ -49,7 +49,7 @@ function setup() {
       .filter(u => u.sessionUpdate === 'agent_message_chunk' && String(u.content?.text).includes('↳'))
       .map(u => String(u.content.text))
       .join()
-  return { proc, session, track, result: () => done, footers, plans, footerText }
+  return { proc, conn, session, track, result: () => done, footers, plans, footerText }
 }
 
 test('PiAcpSession: turn stays open while background jobs run, ends when they finish', async () => {
@@ -141,7 +141,7 @@ test('PiAcpSession: the plan panel lists every running background job and clears
   assert.equal(footers(), 1)
 })
 
-test('PiAcpSession: the job list stays out of the footer text and yields to the agent plan', async () => {
+test('PiAcpSession: the job list stays out of the footer text and shows below the agent plan', async () => {
   const { proc, session, track, plans, footerText } = setup()
   track(session.prompt('go'))
   setList(proc, '• npm run dev')
@@ -150,7 +150,44 @@ test('PiAcpSession: the job list stays out of the footer text and yields to the 
   setList(proc, '• npm run dev\n• sleep 9')
   settle(proc)
   await tick()
-  assert.deepEqual(plans(), ['Background job: `npm run dev`', 'step'])
+  setList(proc, undefined)
+  await tick()
+  assert.deepEqual(plans(), [
+    'Background job: `npm run dev`',
+    'step,Background job: `npm run dev`',
+    'step,Background job: `npm run dev`,Background job: `sleep 9`',
+    'step'
+  ])
   assert.ok(footerText().includes('↳'))
   assert.ok(!footerText().includes('npm run dev'))
+})
+
+test('PiAcpSession: the reply after a background wake-up starts a new paragraph', async () => {
+  const { proc, conn, session, track } = setup()
+  track(session.prompt('go'))
+  const say = (delta: string) =>
+    proc.emit({ type: 'message_update', assistantMessageEvent: { type: 'text_delta', delta } })
+
+  proc.emit({ type: 'agent_start' })
+  say('Waiting on the audit.')
+  setStatus(proc, '1 background job running')
+  proc.emit({ type: 'turn_end' })
+  proc.emit({ type: 'agent_end' })
+  proc.emit({ type: 'agent_settled' })
+  await tick()
+
+  proc.emit({ type: 'agent_start' })
+  setStatus(proc, undefined)
+  say('Audit done.')
+  proc.emit({ type: 'turn_end' })
+  proc.emit({ type: 'agent_end' })
+  proc.emit({ type: 'agent_settled' })
+  await tick()
+
+  const text = conn.updates
+    .map((u: any) => u.update)
+    .filter((u: any) => u.sessionUpdate === 'agent_message_chunk')
+    .map((u: any) => u.content.text)
+    .join('')
+  assert.match(text, /^Waiting on the audit\.\n\nAudit done\.\n\n↳/)
 })

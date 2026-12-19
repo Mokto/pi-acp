@@ -461,6 +461,7 @@ export class PiAcpSession {
   // dump and tip /compact instead — see translate/narrated-tool-calls.ts.
   private assistantTextAccum = ''
   private assistantTextEmitted = 0
+  private replyEndsInText = false
   private narratedToolCallsSuppressed = false
   private sawStructuredToolCall = false
 
@@ -468,7 +469,7 @@ export class PiAcpSession {
   // stays Idle. An in-progress Plan is the spinner Zed still draws in that state
   // (activity bar). Skipped while the agent's own plan is showing, which it would overwrite.
   private liveTurnPlanActive = false
-  private jobsPlanActive = false
+  private jobEntries: PlanEntry[] = []
 
   private plan: PlanEntry[] | null = null
   private planToolCallIds = new Set<string>()
@@ -785,6 +786,9 @@ export class PiAcpSession {
   }
 
   private emit(update: SessionUpdate): void {
+    if (update.sessionUpdate === 'agent_message_chunk') this.replyEndsInText = true
+    else if (update.sessionUpdate === 'tool_call' || update.sessionUpdate === 'agent_thought_chunk')
+      this.replyEndsInText = false
     if (this.observers.size > 0) {
       for (const fn of [...this.observers]) {
         try {
@@ -1056,6 +1060,7 @@ export class PiAcpSession {
     this.inAgentLoop = false
     this.agentRunError = ''
     this.inferenceStartup = true
+    this.replyEndsInText = false
     this.clearIdleCompaction()
     this.pendingTurn = { resolve: t.resolve, reject: t.reject }
     this.inFlightTurn = t
@@ -1181,8 +1186,7 @@ export class PiAcpSession {
   showPlan(entries: PlanEntry[]): void {
     this.plan = entries
     this.liveTurnPlanActive = false
-    this.jobsPlanActive = false
-    this.emit({ sessionUpdate: 'plan', entries })
+    this.emit({ sessionUpdate: 'plan', entries: [...entries, ...this.jobEntries] })
   }
 
   get currentPlan(): PlanEntry[] | null {
@@ -1190,7 +1194,7 @@ export class PiAcpSession {
   }
 
   private startLiveTurnIndicator(): void {
-    if (this.plan?.length || this.jobsPlanActive) return
+    if (this.plan?.length || this.jobEntries.length) return
     this.liveTurnPlanActive = true
     this.emit({
       sessionUpdate: 'plan',
@@ -1198,30 +1202,19 @@ export class PiAcpSession {
     })
   }
 
-  /** Zed's plan panel lists the running background jobs, unless the agent has a plan of its own. */
+  /** Zed's plan panel lists the running background jobs, below the agent's own plan when it has one. */
   private showBackgroundJobs(list: string | null | undefined): void {
-    if (this.plan?.length) return
-    const names = (list ?? '')
+    const hadJobs = this.jobEntries.length > 0
+    this.jobEntries = (list ?? '')
       .split('\n')
       .map(line => line.replace(/^•\s*/, '').replaceAll('`', '').trim())
       .filter(Boolean)
-    if (names.length) {
-      this.jobsPlanActive = true
-      this.liveTurnPlanActive = false
-      this.emit({
-        sessionUpdate: 'plan',
-        entries: names.map(name => ({
-          content: `Background job: \`${name}\``,
-          priority: 'medium',
-          status: 'in_progress'
-        }))
-      })
-      return
-    }
-    if (!this.jobsPlanActive) return
-    this.jobsPlanActive = false
-    if (this.inFlightTurn?.showInClient) this.startLiveTurnIndicator()
-    else this.emit({ sessionUpdate: 'plan', entries: [] })
+      .map(name => ({ content: `Background job: \`${name}\``, priority: 'medium', status: 'in_progress' }))
+    if (!this.jobEntries.length && !hadJobs) return
+    if (this.jobEntries.length) this.liveTurnPlanActive = false
+    const plan = this.plan ?? []
+    if (!this.jobEntries.length && !plan.length && this.inFlightTurn?.showInClient) this.startLiveTurnIndicator()
+    else this.emit({ sessionUpdate: 'plan', entries: [...plan, ...this.jobEntries] })
   }
 
   private finishLiveTurnIndicator(): void {
@@ -1627,10 +1620,12 @@ export class PiAcpSession {
           this.assistantTextAccum += ame.delta
           const plan = planNarratedToolCallEmit(this.assistantTextAccum, this.assistantTextEmitted)
           if (plan.emit) {
+            // Zed appends a new assistant message to the previous one's text, e.g. after a background job wakes the agent.
+            const text = this.assistantTextEmitted === 0 && this.replyEndsInText ? `\n\n${plan.emit}` : plan.emit
             this.assistantTextEmitted += plan.emit.length
             this.emit({
               sessionUpdate: 'agent_message_chunk',
-              content: { type: 'text', text: plan.emit } satisfies ContentBlock
+              content: { type: 'text', text } satisfies ContentBlock
             })
           }
           if (plan.suppressFrom !== null) this.narratedToolCallsSuppressed = true
