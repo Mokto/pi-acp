@@ -101,6 +101,8 @@ const PROMPT_CACHE_MS = 60 * 60_000
 const HELD_MESSAGE_WAIT_MS = 3 * 60_000
 // Set by the team's bash-background extension while a background job the agent waits on runs.
 const BACKGROUND_JOBS_STATUS_KEY = 'background-jobs'
+// Set by the same extension to every running job's name, one `• name` line each.
+const BACKGROUND_JOBS_LIST_STATUS_KEY = 'background-jobs-list'
 const IDLE_COMPACTION_MIN_TOKENS = 150_000
 const MAX_CURSOR_SDK_AUTH_RETRIES = 2
 
@@ -466,6 +468,7 @@ export class PiAcpSession {
   // stays Idle. An in-progress Plan is the spinner Zed still draws in that state
   // (activity bar). Skipped while the agent's own plan is showing, which it would overwrite.
   private liveTurnPlanActive = false
+  private jobsPlanActive = false
 
   private plan: PlanEntry[] | null = null
   private planToolCallIds = new Set<string>()
@@ -1178,6 +1181,7 @@ export class PiAcpSession {
   showPlan(entries: PlanEntry[]): void {
     this.plan = entries
     this.liveTurnPlanActive = false
+    this.jobsPlanActive = false
     this.emit({ sessionUpdate: 'plan', entries })
   }
 
@@ -1185,13 +1189,39 @@ export class PiAcpSession {
     return this.plan
   }
 
-  private startLiveTurnIndicator(content = 'Working…'): void {
-    if (this.plan?.length) return
+  private startLiveTurnIndicator(): void {
+    if (this.plan?.length || this.jobsPlanActive) return
     this.liveTurnPlanActive = true
     this.emit({
       sessionUpdate: 'plan',
-      entries: [{ content, priority: 'medium', status: 'in_progress' }]
+      entries: [{ content: 'Working…', priority: 'medium', status: 'in_progress' }]
     })
+  }
+
+  /** Zed's plan panel lists the running background jobs, unless the agent has a plan of its own. */
+  private showBackgroundJobs(list: string | null | undefined): void {
+    if (this.plan?.length) return
+    const names = (list ?? '')
+      .split('\n')
+      .map(line => line.replace(/^•\s*/, '').replaceAll('`', '').trim())
+      .filter(Boolean)
+    if (names.length) {
+      this.jobsPlanActive = true
+      this.liveTurnPlanActive = false
+      this.emit({
+        sessionUpdate: 'plan',
+        entries: names.map(name => ({
+          content: `Background job: \`${name}\``,
+          priority: 'medium',
+          status: 'in_progress'
+        }))
+      })
+      return
+    }
+    if (!this.jobsPlanActive) return
+    this.jobsPlanActive = false
+    if (this.inFlightTurn?.showInClient) this.startLiveTurnIndicator()
+    else this.emit({ sessionUpdate: 'plan', entries: [] })
   }
 
   private finishLiveTurnIndicator(): void {
@@ -1573,7 +1603,8 @@ export class PiAcpSession {
       parts.push(prNumber ? `[#${prNumber}](${prLink})` : `[PR](${prLink})`)
     }
     parts.push(new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hour12: false }))
-    parts.push(...this.extensionStatuses.values())
+    for (const [key, text] of this.extensionStatuses)
+      if (key !== BACKGROUND_JOBS_STATUS_KEY && key !== BACKGROUND_JOBS_LIST_STATUS_KEY) parts.push(text)
 
     if (parts.length)
       this.emit({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: `\n\n↳ ${parts.join(' · ')}` } })
@@ -2024,11 +2055,7 @@ export class PiAcpSession {
 
       case 'agent_start': {
         this.inAgentLoop = true
-        if (this.backgroundHold) {
-          this.backgroundHold = false
-          if (this.inFlightTurn?.showInClient) this.startLiveTurnIndicator()
-          else this.finishLiveTurnIndicator()
-        }
+        this.backgroundHold = false
         this.agentRunError = ''
         this.streamingToolCalls.clear()
         this.resetNarratedToolCallGate()
@@ -2116,7 +2143,6 @@ export class PiAcpSession {
           ) {
             this.backgroundHold = true
             this.clearTurnWatchdog()
-            this.startLiveTurnIndicator(this.extensionStatuses.get(BACKGROUND_JOBS_STATUS_KEY))
             void this.pushUsageUpdate()
             return
           }
@@ -2212,10 +2238,9 @@ export class PiAcpSession {
       const text = stringProp(ev, 'statusText')
       if (text) this.extensionStatuses.set(key, text)
       else this.extensionStatuses.delete(key)
-      if (key === BACKGROUND_JOBS_STATUS_KEY && this.backgroundHold && !this.inAgentLoop) {
-        if (text) this.startLiveTurnIndicator(text)
-        else void this.endBackgroundHold()
-      }
+      if (key === BACKGROUND_JOBS_LIST_STATUS_KEY) this.showBackgroundJobs(text)
+      if (key === BACKGROUND_JOBS_STATUS_KEY && !text && this.backgroundHold && !this.inAgentLoop)
+        void this.endBackgroundHold()
       return
     }
 

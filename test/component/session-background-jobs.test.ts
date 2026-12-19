@@ -43,7 +43,13 @@ function setup() {
       .map(u => (u as any).update)
       .filter(u => u.sessionUpdate === 'plan')
       .map(u => u.entries.map((e: { content: string }) => e.content).join())
-  return { proc, session, track, result: () => done, footers, plans }
+  const footerText = () =>
+    conn.updates
+      .map(u => (u as any).update)
+      .filter(u => u.sessionUpdate === 'agent_message_chunk' && String(u.content?.text).includes('↳'))
+      .map(u => String(u.content.text))
+      .join()
+  return { proc, session, track, result: () => done, footers, plans, footerText }
 }
 
 test('PiAcpSession: turn stays open while background jobs run, ends when they finish', async () => {
@@ -107,19 +113,44 @@ test('PiAcpSession: a new prompt ends a held turn and starts right away', async 
   assert.equal(proc.prompts.length, 2)
 })
 
-test('PiAcpSession: the plan panel shows the background jobs while the turn waits on them', async () => {
-  const { proc, session, track, plans } = setup()
+const setList = (proc: FakePiRpcProcess, text?: string) =>
+  proc.emit({
+    type: 'extension_ui_request',
+    id: 'x',
+    method: 'setStatus',
+    statusKey: 'background-jobs-list',
+    statusText: text
+  })
+
+test('PiAcpSession: the plan panel lists every running background job and clears when none run', async () => {
+  const { proc, session, track, plans, footers } = setup()
   track(session.prompt('go'))
-  setStatus(proc, '2 background jobs running')
+  setList(proc, '• sleep 45\n• npm run dev')
+  await tick()
+  setList(proc, '• npm run dev')
+  await tick()
   settle(proc)
   await tick()
-  assert.deepEqual(plans(), ['2 background jobs running'])
-
-  setStatus(proc, '1 background job running')
+  setList(proc, undefined)
   await tick()
-  assert.deepEqual(plans(), ['2 background jobs running', '1 background job running'])
+  assert.deepEqual(plans(), [
+    'Background job: `sleep 45`,Background job: `npm run dev`',
+    'Background job: `npm run dev`',
+    ''
+  ])
+  assert.equal(footers(), 1)
+})
 
-  proc.emit({ type: 'agent_start' })
+test('PiAcpSession: the job list stays out of the footer text and yields to the agent plan', async () => {
+  const { proc, session, track, plans, footerText } = setup()
+  track(session.prompt('go'))
+  setList(proc, '• npm run dev')
   await tick()
-  assert.deepEqual(plans(), ['2 background jobs running', '1 background job running', ''])
+  session.showPlan([{ content: 'step', priority: 'medium', status: 'pending' }])
+  setList(proc, '• npm run dev\n• sleep 9')
+  settle(proc)
+  await tick()
+  assert.deepEqual(plans(), ['Background job: `npm run dev`', 'step'])
+  assert.ok(footerText().includes('↳'))
+  assert.ok(!footerText().includes('npm run dev'))
 })
