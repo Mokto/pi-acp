@@ -1942,13 +1942,14 @@ var PiAcpSession = class _PiAcpSession {
   // dump and tip /compact instead — see translate/narrated-tool-calls.ts.
   assistantTextAccum = "";
   assistantTextEmitted = 0;
+  replyEndsInText = false;
   narratedToolCallsSuppressed = false;
   sawStructuredToolCall = false;
   // Live-socket turns never go through Zed `session/prompt`, so the composer
   // stays Idle. An in-progress Plan is the spinner Zed still draws in that state
   // (activity bar). Skipped while the agent's own plan is showing, which it would overwrite.
   liveTurnPlanActive = false;
-  jobsPlanActive = false;
+  jobEntries = [];
   plan = null;
   planToolCallIds = /* @__PURE__ */ new Set();
   // True while the in-flight turn is a recognised extension command (e.g. /trip-plan).
@@ -2179,6 +2180,9 @@ var PiAcpSession = class _PiAcpSession {
     });
   }
   emit(update) {
+    if (update.sessionUpdate === "agent_message_chunk") this.replyEndsInText = true;
+    else if (update.sessionUpdate === "tool_call" || update.sessionUpdate === "agent_thought_chunk")
+      this.replyEndsInText = false;
     if (this.observers.size > 0) {
       for (const fn of [...this.observers]) {
         try {
@@ -2385,6 +2389,7 @@ var PiAcpSession = class _PiAcpSession {
     this.inAgentLoop = false;
     this.agentRunError = "";
     this.inferenceStartup = true;
+    this.replyEndsInText = false;
     this.clearIdleCompaction();
     this.pendingTurn = { resolve: t.resolve, reject: t.reject };
     this.inFlightTurn = t;
@@ -2488,41 +2493,28 @@ Cursor SDK API key rejected \u2014 retrying (${this.cursorSdkAuthRetries}/${MAX_
   showPlan(entries) {
     this.plan = entries;
     this.liveTurnPlanActive = false;
-    this.jobsPlanActive = false;
-    this.emit({ sessionUpdate: "plan", entries });
+    this.emit({ sessionUpdate: "plan", entries: [...entries, ...this.jobEntries] });
   }
   get currentPlan() {
     return this.plan;
   }
   startLiveTurnIndicator() {
-    if (this.plan?.length || this.jobsPlanActive) return;
+    if (this.plan?.length || this.jobEntries.length) return;
     this.liveTurnPlanActive = true;
     this.emit({
       sessionUpdate: "plan",
       entries: [{ content: "Working\u2026", priority: "medium", status: "in_progress" }]
     });
   }
-  /** Zed's plan panel lists the running background jobs, unless the agent has a plan of its own. */
+  /** Zed's plan panel lists the running background jobs, below the agent's own plan when it has one. */
   showBackgroundJobs(list) {
-    if (this.plan?.length) return;
-    const names = (list ?? "").split("\n").map((line) => line.replace(/^•\s*/, "").replaceAll("`", "").trim()).filter(Boolean);
-    if (names.length) {
-      this.jobsPlanActive = true;
-      this.liveTurnPlanActive = false;
-      this.emit({
-        sessionUpdate: "plan",
-        entries: names.map((name) => ({
-          content: `Background job: \`${name}\``,
-          priority: "medium",
-          status: "in_progress"
-        }))
-      });
-      return;
-    }
-    if (!this.jobsPlanActive) return;
-    this.jobsPlanActive = false;
-    if (this.inFlightTurn?.showInClient) this.startLiveTurnIndicator();
-    else this.emit({ sessionUpdate: "plan", entries: [] });
+    const hadJobs = this.jobEntries.length > 0;
+    this.jobEntries = (list ?? "").split("\n").map((line) => line.replace(/^•\s*/, "").replaceAll("`", "").trim()).filter(Boolean).map((name) => ({ content: `Background job: \`${name}\``, priority: "medium", status: "in_progress" }));
+    if (!this.jobEntries.length && !hadJobs) return;
+    if (this.jobEntries.length) this.liveTurnPlanActive = false;
+    const plan = this.plan ?? [];
+    if (!this.jobEntries.length && !plan.length && this.inFlightTurn?.showInClient) this.startLiveTurnIndicator();
+    else this.emit({ sessionUpdate: "plan", entries: [...plan, ...this.jobEntries] });
   }
   finishLiveTurnIndicator() {
     if (!this.liveTurnPlanActive) return;
@@ -2866,10 +2858,13 @@ ${message}` }
           this.assistantTextAccum += ame.delta;
           const plan = planNarratedToolCallEmit(this.assistantTextAccum, this.assistantTextEmitted);
           if (plan.emit) {
+            const text = this.assistantTextEmitted === 0 && this.replyEndsInText ? `
+
+${plan.emit}` : plan.emit;
             this.assistantTextEmitted += plan.emit.length;
             this.emit({
               sessionUpdate: "agent_message_chunk",
-              content: { type: "text", text: plan.emit }
+              content: { type: "text", text }
             });
           }
           if (plan.suppressFrom !== null) this.narratedToolCallsSuppressed = true;
