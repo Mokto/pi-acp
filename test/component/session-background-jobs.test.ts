@@ -38,7 +38,12 @@ function setup() {
       const update = (u as any).update
       return update.sessionUpdate === 'agent_message_chunk' && String(update.content?.text).includes('↳')
     }).length
-  return { proc, session, track, result: () => done, footers }
+  const plans = () =>
+    conn.updates
+      .map(u => (u as any).update)
+      .filter(u => u.sessionUpdate === 'plan')
+      .map(u => u.entries.map((e: { content: string }) => e.content).join())
+  return { proc, session, track, result: () => done, footers, plans }
 }
 
 test('PiAcpSession: turn stays open while background jobs run, ends when they finish', async () => {
@@ -100,4 +105,21 @@ test('PiAcpSession: a new prompt ends a held turn and starts right away', async 
   await tick()
   assert.equal(result(), 'end_turn')
   assert.equal(proc.prompts.length, 2)
+})
+
+test('PiAcpSession: the plan panel shows the background jobs while the turn waits on them', async () => {
+  const { proc, session, track, plans } = setup()
+  track(session.prompt('go'))
+  setStatus(proc, '2 background jobs running')
+  settle(proc)
+  await tick()
+  assert.deepEqual(plans(), ['2 background jobs running'])
+
+  setStatus(proc, '1 background job running')
+  await tick()
+  assert.deepEqual(plans(), ['2 background jobs running', '1 background job running'])
+
+  proc.emit({ type: 'agent_start' })
+  await tick()
+  assert.deepEqual(plans(), ['2 background jobs running', '1 background job running', ''])
 })

@@ -1185,12 +1185,12 @@ export class PiAcpSession {
     return this.plan
   }
 
-  private startLiveTurnIndicator(): void {
+  private startLiveTurnIndicator(content = 'Working…'): void {
     if (this.plan?.length) return
     this.liveTurnPlanActive = true
     this.emit({
       sessionUpdate: 'plan',
-      entries: [{ content: 'Working…', priority: 'medium', status: 'in_progress' }]
+      entries: [{ content, priority: 'medium', status: 'in_progress' }]
     })
   }
 
@@ -2024,7 +2024,11 @@ export class PiAcpSession {
 
       case 'agent_start': {
         this.inAgentLoop = true
-        this.backgroundHold = false
+        if (this.backgroundHold) {
+          this.backgroundHold = false
+          if (this.inFlightTurn?.showInClient) this.startLiveTurnIndicator()
+          else this.finishLiveTurnIndicator()
+        }
         this.agentRunError = ''
         this.streamingToolCalls.clear()
         this.resetNarratedToolCallGate()
@@ -2112,6 +2116,7 @@ export class PiAcpSession {
           ) {
             this.backgroundHold = true
             this.clearTurnWatchdog()
+            this.startLiveTurnIndicator(this.extensionStatuses.get(BACKGROUND_JOBS_STATUS_KEY))
             void this.pushUsageUpdate()
             return
           }
@@ -2207,8 +2212,10 @@ export class PiAcpSession {
       const text = stringProp(ev, 'statusText')
       if (text) this.extensionStatuses.set(key, text)
       else this.extensionStatuses.delete(key)
-      if (key === BACKGROUND_JOBS_STATUS_KEY && !text && this.backgroundHold && !this.inAgentLoop)
-        void this.endBackgroundHold()
+      if (key === BACKGROUND_JOBS_STATUS_KEY && this.backgroundHold && !this.inAgentLoop) {
+        if (text) this.startLiveTurnIndicator(text)
+        else void this.endBackgroundHold()
+      }
       return
     }
 
