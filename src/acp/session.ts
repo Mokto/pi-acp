@@ -468,7 +468,7 @@ export class PiAcpSession {
   // stays Idle. An in-progress Plan is the spinner Zed still draws in that state
   // (activity bar). Skipped while the agent's own plan is showing, which it would overwrite.
   private liveTurnPlanActive = false
-  private jobsPlanActive = false
+  private jobEntries: PlanEntry[] = []
 
   private plan: PlanEntry[] | null = null
   private planToolCallIds = new Set<string>()
@@ -1181,8 +1181,7 @@ export class PiAcpSession {
   showPlan(entries: PlanEntry[]): void {
     this.plan = entries
     this.liveTurnPlanActive = false
-    this.jobsPlanActive = false
-    this.emit({ sessionUpdate: 'plan', entries })
+    this.emit({ sessionUpdate: 'plan', entries: [...entries, ...this.jobEntries] })
   }
 
   get currentPlan(): PlanEntry[] | null {
@@ -1190,7 +1189,7 @@ export class PiAcpSession {
   }
 
   private startLiveTurnIndicator(): void {
-    if (this.plan?.length || this.jobsPlanActive) return
+    if (this.plan?.length || this.jobEntries.length) return
     this.liveTurnPlanActive = true
     this.emit({
       sessionUpdate: 'plan',
@@ -1198,30 +1197,19 @@ export class PiAcpSession {
     })
   }
 
-  /** Zed's plan panel lists the running background jobs, unless the agent has a plan of its own. */
+  /** Zed's plan panel lists the running background jobs, below the agent's own plan when it has one. */
   private showBackgroundJobs(list: string | null | undefined): void {
-    if (this.plan?.length) return
-    const names = (list ?? '')
+    const hadJobs = this.jobEntries.length > 0
+    this.jobEntries = (list ?? '')
       .split('\n')
       .map(line => line.replace(/^•\s*/, '').replaceAll('`', '').trim())
       .filter(Boolean)
-    if (names.length) {
-      this.jobsPlanActive = true
-      this.liveTurnPlanActive = false
-      this.emit({
-        sessionUpdate: 'plan',
-        entries: names.map(name => ({
-          content: `Background job: \`${name}\``,
-          priority: 'medium',
-          status: 'in_progress'
-        }))
-      })
-      return
-    }
-    if (!this.jobsPlanActive) return
-    this.jobsPlanActive = false
-    if (this.inFlightTurn?.showInClient) this.startLiveTurnIndicator()
-    else this.emit({ sessionUpdate: 'plan', entries: [] })
+      .map(name => ({ content: `Background job: \`${name}\``, priority: 'medium', status: 'in_progress' }))
+    if (!this.jobEntries.length && !hadJobs) return
+    if (this.jobEntries.length) this.liveTurnPlanActive = false
+    const plan = this.plan ?? []
+    if (!this.jobEntries.length && !plan.length && this.inFlightTurn?.showInClient) this.startLiveTurnIndicator()
+    else this.emit({ sessionUpdate: 'plan', entries: [...plan, ...this.jobEntries] })
   }
 
   private finishLiveTurnIndicator(): void {

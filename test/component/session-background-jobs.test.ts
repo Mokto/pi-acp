@@ -141,7 +141,7 @@ test('PiAcpSession: the plan panel lists every running background job and clears
   assert.equal(footers(), 1)
 })
 
-test('PiAcpSession: the job list stays out of the footer text and yields to the agent plan', async () => {
+test('PiAcpSession: the job list stays out of the footer text and shows below the agent plan', async () => {
   const { proc, session, track, plans, footerText } = setup()
   track(session.prompt('go'))
   setList(proc, '• npm run dev')
@@ -150,7 +150,14 @@ test('PiAcpSession: the job list stays out of the footer text and yields to the 
   setList(proc, '• npm run dev\n• sleep 9')
   settle(proc)
   await tick()
-  assert.deepEqual(plans(), ['Background job: `npm run dev`', 'step'])
+  setList(proc, undefined)
+  await tick()
+  assert.deepEqual(plans(), [
+    'Background job: `npm run dev`',
+    'step,Background job: `npm run dev`',
+    'step,Background job: `npm run dev`,Background job: `sleep 9`',
+    'step'
+  ])
   assert.ok(footerText().includes('↳'))
   assert.ok(!footerText().includes('npm run dev'))
 })
