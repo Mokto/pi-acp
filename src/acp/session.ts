@@ -461,6 +461,7 @@ export class PiAcpSession {
   // dump and tip /compact instead — see translate/narrated-tool-calls.ts.
   private assistantTextAccum = ''
   private assistantTextEmitted = 0
+  private replyEndsInText = false
   private narratedToolCallsSuppressed = false
   private sawStructuredToolCall = false
 
@@ -785,6 +786,9 @@ export class PiAcpSession {
   }
 
   private emit(update: SessionUpdate): void {
+    if (update.sessionUpdate === 'agent_message_chunk') this.replyEndsInText = true
+    else if (update.sessionUpdate === 'tool_call' || update.sessionUpdate === 'agent_thought_chunk')
+      this.replyEndsInText = false
     if (this.observers.size > 0) {
       for (const fn of [...this.observers]) {
         try {
@@ -1056,6 +1060,7 @@ export class PiAcpSession {
     this.inAgentLoop = false
     this.agentRunError = ''
     this.inferenceStartup = true
+    this.replyEndsInText = false
     this.clearIdleCompaction()
     this.pendingTurn = { resolve: t.resolve, reject: t.reject }
     this.inFlightTurn = t
@@ -1615,10 +1620,12 @@ export class PiAcpSession {
           this.assistantTextAccum += ame.delta
           const plan = planNarratedToolCallEmit(this.assistantTextAccum, this.assistantTextEmitted)
           if (plan.emit) {
+            // Zed appends a new assistant message to the previous one's text, e.g. after a background job wakes the agent.
+            const text = this.assistantTextEmitted === 0 && this.replyEndsInText ? `\n\n${plan.emit}` : plan.emit
             this.assistantTextEmitted += plan.emit.length
             this.emit({
               sessionUpdate: 'agent_message_chunk',
-              content: { type: 'text', text: plan.emit } satisfies ContentBlock
+              content: { type: 'text', text } satisfies ContentBlock
             })
           }
           if (plan.suppressFrom !== null) this.narratedToolCallsSuppressed = true
