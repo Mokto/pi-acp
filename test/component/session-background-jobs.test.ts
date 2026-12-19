@@ -22,27 +22,45 @@ const tick = () => new Promise(resolve => setTimeout(resolve, 20))
 
 function setup() {
   const proc = new FakePiRpcProcess()
+  const conn = new FakeAgentSideConnection()
   const session = new PiAcpSession({
     sessionId: 's1',
     cwd: process.cwd(),
     mcpServers: [],
     proc: proc as any,
-    conn: asAgentConn(new FakeAgentSideConnection()),
+    conn: asAgentConn(conn),
     fileCommands: []
   })
   let done: string | undefined
   const track = (p: Promise<string>) => void p.then(r => (done = r))
-  return { proc, session, track, result: () => done }
+  const footers = () =>
+    conn.updates.filter(u => {
+      const update = (u as any).update
+      return update.sessionUpdate === 'agent_message_chunk' && String(update.content?.text).includes('↳')
+    }).length
+  const plans = () =>
+    conn.updates
+      .map(u => (u as any).update)
+      .filter(u => u.sessionUpdate === 'plan')
+      .map(u => u.entries.map((e: { content: string }) => e.content).join())
+  const footerText = () =>
+    conn.updates
+      .map(u => (u as any).update)
+      .filter(u => u.sessionUpdate === 'agent_message_chunk' && String(u.content?.text).includes('↳'))
+      .map(u => String(u.content.text))
+      .join()
+  return { proc, session, track, result: () => done, footers, plans, footerText }
 }
 
 test('PiAcpSession: turn stays open while background jobs run, ends when they finish', async () => {
-  const { proc, session, track, result } = setup()
+  const { proc, session, track, result, footers } = setup()
   track(session.prompt('go'))
 
   setStatus(proc, '1 background job running')
   settle(proc)
   await tick()
   assert.equal(result(), undefined)
+  assert.equal(footers(), 0)
 
   // the job's exit wakes the agent: same turn, new run
   proc.emit({ type: 'agent_start' })
@@ -51,19 +69,23 @@ test('PiAcpSession: turn stays open while background jobs run, ends when they fi
   proc.emit({ type: 'agent_settled' })
   await tick()
   assert.equal(result(), 'end_turn')
+  assert.equal(footers(), 1)
 })
 
 test('PiAcpSession: status clearing with nothing woken ends the held turn', async () => {
-  const { proc, session, track, result } = setup()
+  const { proc, session, track, result, footers } = setup()
   track(session.prompt('go'))
   setStatus(proc, '1 background job running')
   settle(proc)
   await tick()
   assert.equal(result(), undefined)
 
+  assert.equal(footers(), 0)
+
   setStatus(proc, undefined)
   await tick()
   assert.equal(result(), 'end_turn')
+  assert.equal(footers(), 1)
 })
 
 test('PiAcpSession: cancel ends a held turn', async () => {
@@ -89,4 +111,46 @@ test('PiAcpSession: a new prompt ends a held turn and starts right away', async 
   await tick()
   assert.equal(result(), 'end_turn')
   assert.equal(proc.prompts.length, 2)
+})
+
+const setList = (proc: FakePiRpcProcess, text?: string) =>
+  proc.emit({
+    type: 'extension_ui_request',
+    id: 'x',
+    method: 'setStatus',
+    statusKey: 'background-jobs-list',
+    statusText: text
+  })
+
+test('PiAcpSession: the plan panel lists every running background job and clears when none run', async () => {
+  const { proc, session, track, plans, footers } = setup()
+  track(session.prompt('go'))
+  setList(proc, '• sleep 45\n• npm run dev')
+  await tick()
+  setList(proc, '• npm run dev')
+  await tick()
+  settle(proc)
+  await tick()
+  setList(proc, undefined)
+  await tick()
+  assert.deepEqual(plans(), [
+    'Background job: `sleep 45`,Background job: `npm run dev`',
+    'Background job: `npm run dev`',
+    ''
+  ])
+  assert.equal(footers(), 1)
+})
+
+test('PiAcpSession: the job list stays out of the footer text and yields to the agent plan', async () => {
+  const { proc, session, track, plans, footerText } = setup()
+  track(session.prompt('go'))
+  setList(proc, '• npm run dev')
+  await tick()
+  session.showPlan([{ content: 'step', priority: 'medium', status: 'pending' }])
+  setList(proc, '• npm run dev\n• sleep 9')
+  settle(proc)
+  await tick()
+  assert.deepEqual(plans(), ['Background job: `npm run dev`', 'step'])
+  assert.ok(footerText().includes('↳'))
+  assert.ok(!footerText().includes('npm run dev'))
 })
