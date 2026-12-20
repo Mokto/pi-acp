@@ -88,6 +88,32 @@ test('PiAcpSession: status clearing with nothing woken ends the held turn', asyn
   assert.equal(footers(), 1)
 })
 
+test('PiAcpSession: a wake-up during footer measurement supersedes the idle footer', async () => {
+  const { proc, session, track, result, footers } = setup()
+  track(session.prompt('go'))
+  setStatus(proc, '1 background job running')
+  settle(proc)
+  await tick()
+
+  let finishStats!: () => void
+  const stats = new Promise<void>(resolve => {
+    finishStats = resolve
+  })
+  proc.getSessionStats = () => stats
+  setStatus(proc, undefined)
+  await tick()
+  proc.emit({ type: 'agent_start' })
+  finishStats()
+  await tick()
+  assert.equal(footers(), 0)
+  assert.equal(result(), undefined)
+  proc.emit({ type: 'agent_end' })
+  proc.emit({ type: 'agent_settled' })
+  await tick()
+  assert.equal(footers(), 1)
+  assert.equal(result(), 'end_turn')
+})
+
 test('PiAcpSession: cancel ends a held turn', async () => {
   const { proc, session, track, result } = setup()
   track(session.prompt('go'))
@@ -190,4 +216,19 @@ test('PiAcpSession: the reply after a background wake-up starts a new paragraph'
     .map((u: any) => u.content.text)
     .join('')
   assert.match(text, /^Waiting on the audit\.\n\nAudit done\.\n\n↳/)
+})
+
+test('PiAcpSession: the job list clears when pi dies, while held or idle', async () => {
+  for (const held of [true, false]) {
+    const { proc, session, track, plans } = setup()
+    track(session.prompt('go'))
+    session.showPlan([{ content: 'keep', priority: 'medium', status: 'pending' }])
+    setList(proc, '• sleep 120')
+    setStatus(proc, held ? '1 background job running' : undefined)
+    settle(proc)
+    await tick()
+    proc.emitExit(null, 'SIGKILL')
+    await tick()
+    assert.equal(plans().at(-1), 'keep', `held=${held}`)
+  }
 })

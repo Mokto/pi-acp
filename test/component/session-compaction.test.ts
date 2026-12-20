@@ -72,6 +72,29 @@ test("compaction: the context ring drops to pi's estimate right away, not at the
   assert.deepEqual(rings, [150_000, 32_000])
 })
 
+test('compaction: the footer uses the estimate only until the next model step', async () => {
+  const { proc, updates, s } = session(true)
+  proc.sessionStats = { contextUsage: { tokens: 150_000, contextWindow: 200_000 } }
+  const first = s.prompt('first')
+  proc.emit({ type: 'agent_start' })
+  proc.emit({ type: 'turn_end' })
+  proc.emit({ type: 'compaction_start', reason: 'threshold' })
+  proc.emit(END_OK)
+  proc.emit({ type: 'agent_settled' })
+  await first
+  const second = s.prompt('second')
+  proc.sessionStats = { contextUsage: { tokens: 25_000, contextWindow: 200_000 } }
+  proc.emit({ type: 'agent_start' })
+  proc.emit({ type: 'turn_end' })
+  proc.emit({ type: 'agent_settled' })
+  await second
+
+  const footers = (await updates()).filter(u => u.sessionUpdate === 'agent_message_chunk').map(u => u.content.text)
+  assert.equal(footers.length, 2)
+  assert.ok(footers[0].includes(`≈${(32_000).toLocaleString()} tokens · 16%`))
+  assert.ok(footers[1].includes(`↳ ${(25_000).toLocaleString()} tokens · 12.5%`))
+})
+
 test('compaction: other clients get one collapsed tool card with the summary inside', async () => {
   const { proc, updates } = session(false)
   proc.emit({ type: 'compaction_start', reason: 'manual' })
