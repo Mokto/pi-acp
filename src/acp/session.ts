@@ -403,6 +403,7 @@ export class PiAcpSession {
   private compactAtPick: number | null = null
   // A stats reply pi measured before a compaction can arrive after it; until the next model step, any size it reports is stale.
   private compactedSinceLastStep = false
+  private compactedEstimate: number | undefined
   private readonly background: BackgroundCompaction
 
   // Used to map abort semantics to ACP stopReason.
@@ -485,6 +486,7 @@ export class PiAcpSession {
   private pendingTurnIsExtensionCommand = false
   // The latest agent_settled's footer; a command's prompt response waits for it before completing the turn.
   private settledFooter: Promise<void> = Promise.resolve()
+  private footerRevision = 0
 
   // Context window size reported by pi (updated from getSessionStats).
   private contextWindow: number | null = null
@@ -840,6 +842,7 @@ export class PiAcpSession {
     if (state.status !== 'completed') return
     this.compactAfterReplyFailed = false
     this.compactedSinceLastStep = true
+    this.compactedEstimate = state.tokensAfter
     // pi reports no context size until the next reply after a compaction, so the ring would
     // keep the pre-compaction size; show pi's estimate (messages only, so it reads low) meanwhile.
     this.peakContextTokens = 0
@@ -990,6 +993,11 @@ export class PiAcpSession {
       return
     }
     const detail = signal ? `signal ${signal}` : `code ${code}`
+    this.footerRevision++
+    if (this.jobEntries.length) {
+      this.jobEntries = []
+      this.emit({ sessionUpdate: 'plan', entries: this.plan ?? [] })
+    }
 
     if (!this.pendingTurn) {
       // Pi died while idle (crash, OOM, killed externally). There's no pending
@@ -1056,6 +1064,7 @@ export class PiAcpSession {
       this.cancelRequested = false
       this.cursorSdkAuthRetries = 0
     }
+    this.footerRevision++
     this.turnTerminalFailureHandled = false
     this.inAgentLoop = false
     this.agentRunError = ''
@@ -1237,6 +1246,7 @@ export class PiAcpSession {
 
   /** Answers the client's prompt request; `afterTurn` follows once pi is idle. */
   private answerTurn(reason: StopReason, error?: unknown): void {
+    this.footerRevision++
     this.finishLiveTurnIndicator()
     this.clearTurnWatchdog()
     if (error === undefined) this.pendingTurn?.resolve(reason)
@@ -1551,14 +1561,36 @@ export class PiAcpSession {
     return { file: state.sessionFile, id: state.sessionId }
   }
 
-  /** The jobs ended without waking the agent: the held reply gets its footer and ends. */
-  private async endBackgroundHold(): Promise<void> {
-    await this.maybeEmitTokenStats()
+  private async finishSettledTurn(nestedInCommand: boolean, turnError: string): Promise<void> {
+    // A wake-up can start a new run on the same prompt while getSessionStats is in flight.
+    const revision = ++this.footerRevision
+    const canFinish = () => {
+      if (revision !== this.footerRevision || this.closed) return false
+      if (
+        nestedInCommand ||
+        turnError ||
+        this.cancelRequested ||
+        !this.extensionStatuses.has(BACKGROUND_JOBS_STATUS_KEY)
+      )
+        return true
+      this.backgroundHold = true
+      this.clearTurnWatchdog()
+      return false
+    }
     await this.flushEmits()
-    if (this.backgroundHold && !this.inAgentLoop) this.completeTurn('end_turn')
+    if (revision !== this.footerRevision) return
+    if (existsSync(getPlanUsageDir())) void this.pushConfigOptionUpdate()
+    if (!canFinish()) {
+      if (!this.closed) void this.pushUsageUpdate()
+      return
+    }
+    await this.maybeEmitTokenStats(canFinish)
+    await this.flushEmits()
+    if (!nestedInCommand && canFinish())
+      this.completeTurn(this.cancelRequested ? 'cancelled' : turnError ? 'error' : 'end_turn')
   }
 
-  private async maybeEmitTokenStats(): Promise<void> {
+  private async maybeEmitTokenStats(canFinish = () => true): Promise<void> {
     if (process.env.PI_ACP_SHOW_TOKEN_USAGE === 'false') return
     const debug = process.env.PI_ACP_DEBUG_TOKEN_USAGE === 'true'
 
@@ -1578,6 +1610,7 @@ export class PiAcpSession {
       }
     }
 
+    if (!canFinish()) return
     if (debug) {
       this.emit({
         sessionUpdate: 'agent_message_chunk',
@@ -1585,11 +1618,12 @@ export class PiAcpSession {
       })
     }
 
-    const { contextWindow, displayTokens } = usage
-    this.emitUsageUpdate(displayTokens, contextWindow)
+    const { contextWindow } = usage
+    const displayTokens = usage.displayTokens ?? this.compactedEstimate ?? null
+    this.emitUsageUpdate(usage.displayTokens, contextWindow)
     const parts: string[] = []
     if (displayTokens !== null && displayTokens > 0) {
-      parts.push(`${displayTokens.toLocaleString()} tokens`)
+      parts.push(`${usage.displayTokens === null ? '≈' : ''}${displayTokens.toLocaleString()} tokens`)
       if (contextWindow) {
         const percent = (displayTokens / this.ringSize(contextWindow)) * 100
         parts.push(`${Math.round(percent * 10) / 10}%`)
@@ -2054,6 +2088,7 @@ export class PiAcpSession {
       }
 
       case 'agent_start': {
+        this.footerRevision++
         this.inAgentLoop = true
         this.backgroundHold = false
         this.agentRunError = ''
@@ -2091,6 +2126,7 @@ export class PiAcpSession {
         // may take a while before it starts streaming the next response.
         this.inferenceStartup = true
         this.compactedSinceLastStep = false
+        this.compactedEstimate = undefined
         // End of this model segment: tip /compact if it narrated tools, then reset for the next.
         this.flushNarratedToolCallGate()
         void this.pushUsageUpdate()
@@ -2127,30 +2163,7 @@ export class PiAcpSession {
         // A nested turn inside a still-running extension command (see
         // pendingTurnIsExtensionCommand above) — its own agent_settled, not the command's.
         // Read now: the command's prompt response can complete the turn while the footer is measured.
-        const nestedInCommand = this.pendingTurnIsExtensionCommand
-        // Ensure all updates derived from pi events are delivered before we resolve
-        // the ACP `session/prompt` request.
-        this.settledFooter = (async () => {
-          await this.flushEmits()
-          if (existsSync(getPlanUsageDir())) void this.pushConfigOptionUpdate()
-          // No footer while held: in Zed it reads as the end of the reply.
-          if (
-            !nestedInCommand &&
-            !turnError &&
-            !this.cancelRequested &&
-            !this.inAgentLoop &&
-            this.extensionStatuses.has(BACKGROUND_JOBS_STATUS_KEY)
-          ) {
-            this.backgroundHold = true
-            this.clearTurnWatchdog()
-            void this.pushUsageUpdate()
-            return
-          }
-          await this.maybeEmitTokenStats()
-          await this.flushEmits()
-          if (nestedInCommand) return
-          this.completeTurn(this.cancelRequested ? 'cancelled' : turnError ? 'error' : 'end_turn')
-        })()
+        this.settledFooter = this.finishSettledTurn(this.pendingTurnIsExtensionCommand, turnError)
         break
       }
 
@@ -2240,7 +2253,7 @@ export class PiAcpSession {
       else this.extensionStatuses.delete(key)
       if (key === BACKGROUND_JOBS_LIST_STATUS_KEY) this.showBackgroundJobs(text)
       if (key === BACKGROUND_JOBS_STATUS_KEY && !text && this.backgroundHold && !this.inAgentLoop)
-        void this.endBackgroundHold()
+        this.settledFooter = this.finishSettledTurn(false, '')
       return
     }
 
