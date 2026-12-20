@@ -125,7 +125,7 @@ const setList = (proc: FakePiRpcProcess, text?: string) =>
 test('PiAcpSession: the plan panel lists every running background job and clears when none run', async () => {
   const { proc, session, track, plans, footers } = setup()
   track(session.prompt('go'))
-  setList(proc, '• sleep 45\n• npm run dev')
+  setList(proc, '• sleep 45 · 12s\n• npm run dev · 1h 5m')
   await tick()
   setList(proc, '• npm run dev')
   await tick()
@@ -133,11 +133,7 @@ test('PiAcpSession: the plan panel lists every running background job and clears
   await tick()
   setList(proc, undefined)
   await tick()
-  assert.deepEqual(plans(), [
-    'Background job: `sleep 45`,Background job: `npm run dev`',
-    'Background job: `npm run dev`',
-    ''
-  ])
+  assert.deepEqual(plans(), ['`sleep 45` · running 12s,`npm run dev` · running 1h 5m', '`npm run dev` · running', ''])
   assert.equal(footers(), 1)
 })
 
@@ -153,9 +149,9 @@ test('PiAcpSession: the job list stays out of the footer text and shows below th
   setList(proc, undefined)
   await tick()
   assert.deepEqual(plans(), [
-    'Background job: `npm run dev`',
-    'step,Background job: `npm run dev`',
-    'step,Background job: `npm run dev`,Background job: `sleep 9`',
+    '`npm run dev` · running',
+    'step,`npm run dev` · running',
+    'step,`npm run dev` · running,`sleep 9` · running',
     'step'
   ])
   assert.ok(footerText().includes('↳'))

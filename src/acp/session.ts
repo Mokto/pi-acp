@@ -1209,7 +1209,12 @@ export class PiAcpSession {
       .split('\n')
       .map(line => line.replace(/^•\s*/, '').replaceAll('`', '').trim())
       .filter(Boolean)
-      .map(name => ({ content: `Background job: \`${name}\``, priority: 'medium', status: 'in_progress' }))
+      .map(line => {
+        // bash-background appends how long the job has run: `name · 4m`.
+        const [, name = line, elapsed] = /^(.*) · (\d+[smh](?: \d+m)?)$/.exec(line) ?? []
+        const content = `\`${name}\` · running${elapsed ? ` ${elapsed}` : ''}`
+        return { content, priority: 'medium', status: 'in_progress' }
+      })
     if (!this.jobEntries.length && !hadJobs) return
     if (this.jobEntries.length) this.liveTurnPlanActive = false
     const plan = this.plan ?? []
