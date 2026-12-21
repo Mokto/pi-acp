@@ -1891,6 +1891,7 @@ var PiAcpSession = class _PiAcpSession {
   compactAtPick = null;
   // A stats reply pi measured before a compaction can arrive after it; until the next model step, any size it reports is stale.
   compactedSinceLastStep = false;
+  compactedEstimate;
   background;
   // Used to map abort semantics to ACP stopReason.
   // Applies to the currently running turn.
@@ -1963,6 +1964,7 @@ var PiAcpSession = class _PiAcpSession {
   pendingTurnIsExtensionCommand = false;
   // The latest agent_settled's footer; a command's prompt response waits for it before completing the turn.
   settledFooter = Promise.resolve();
+  footerRevision = 0;
   // Context window size reported by pi (updated from getSessionStats).
   contextWindow = null;
   // Peak context tokens seen this session. Context only grows, so we never
@@ -2222,6 +2224,7 @@ var PiAcpSession = class _PiAcpSession {
     if (state.status !== "completed") return;
     this.compactAfterReplyFailed = false;
     this.compactedSinceLastStep = true;
+    this.compactedEstimate = state.tokensAfter;
     this.peakContextTokens = 0;
     if (process.env.PI_ACP_SHOW_TOKEN_USAGE !== "false")
       this.emitUsageUpdate(state.tokensAfter ?? null, this.contextWindow);
@@ -2334,6 +2337,11 @@ var PiAcpSession = class _PiAcpSession {
       return;
     }
     const detail = signal ? `signal ${signal}` : `code ${code}`;
+    this.footerRevision++;
+    if (this.jobEntries.length) {
+      this.jobEntries = [];
+      this.emit({ sessionUpdate: "plan", entries: this.plan ?? [] });
+    }
     if (!this.pendingTurn) {
       this.emit(
         this.notices ? {
@@ -2385,6 +2393,7 @@ var PiAcpSession = class _PiAcpSession {
       this.cancelRequested = false;
       this.cursorSdkAuthRetries = 0;
     }
+    this.footerRevision++;
     this.turnTerminalFailureHandled = false;
     this.inAgentLoop = false;
     this.agentRunError = "";
@@ -2509,7 +2518,11 @@ Cursor SDK API key rejected \u2014 retrying (${this.cursorSdkAuthRetries}/${MAX_
   /** Zed's plan panel lists the running background jobs, below the agent's own plan when it has one. */
   showBackgroundJobs(list) {
     const hadJobs = this.jobEntries.length > 0;
-    this.jobEntries = (list ?? "").split("\n").map((line) => line.replace(/^•\s*/, "").replaceAll("`", "").trim()).filter(Boolean).map((name) => ({ content: `Background job: \`${name}\``, priority: "medium", status: "in_progress" }));
+    this.jobEntries = (list ?? "").split("\n").map((line) => line.replace(/^•\s*/, "").replaceAll("`", "").trim()).filter(Boolean).map((line) => {
+      const [, name = line, elapsed] = /^(.*) · (\d+[smh](?: \d+m)?)$/.exec(line) ?? [];
+      const content = `\`${name}\` \xB7 running${elapsed ? ` ${elapsed}` : ""}`;
+      return { content, priority: "medium", status: "in_progress" };
+    });
     if (!this.jobEntries.length && !hadJobs) return;
     if (this.jobEntries.length) this.liveTurnPlanActive = false;
     const plan = this.plan ?? [];
@@ -2529,6 +2542,7 @@ Cursor SDK API key rejected \u2014 retrying (${this.cursorSdkAuthRetries}/${MAX_
   }
   /** Answers the client's prompt request; `afterTurn` follows once pi is idle. */
   answerTurn(reason, error) {
+    this.footerRevision++;
     this.finishLiveTurnIndicator();
     this.clearTurnWatchdog();
     if (error === void 0) this.pendingTurn?.resolve(reason);
@@ -2792,13 +2806,29 @@ ${message}` }
       throw new Error("pi reported no session file");
     return { file: state.sessionFile, id: state.sessionId };
   }
-  /** The jobs ended without waking the agent: the held reply gets its footer and ends. */
-  async endBackgroundHold() {
-    await this.maybeEmitTokenStats();
+  async finishSettledTurn(nestedInCommand, turnError) {
+    const revision = ++this.footerRevision;
+    const canFinish = () => {
+      if (revision !== this.footerRevision || this.closed) return false;
+      if (nestedInCommand || turnError || this.cancelRequested || !this.extensionStatuses.has(BACKGROUND_JOBS_STATUS_KEY))
+        return true;
+      this.backgroundHold = true;
+      this.clearTurnWatchdog();
+      return false;
+    };
     await this.flushEmits();
-    if (this.backgroundHold && !this.inAgentLoop) this.completeTurn("end_turn");
+    if (revision !== this.footerRevision) return;
+    if (existsSync5(getPlanUsageDir())) void this.pushConfigOptionUpdate();
+    if (!canFinish()) {
+      if (!this.closed) void this.pushUsageUpdate();
+      return;
+    }
+    await this.maybeEmitTokenStats(canFinish);
+    await this.flushEmits();
+    if (!nestedInCommand && canFinish())
+      this.completeTurn(this.cancelRequested ? "cancelled" : turnError ? "error" : "end_turn");
   }
-  async maybeEmitTokenStats() {
+  async maybeEmitTokenStats(canFinish = () => true) {
     if (process.env.PI_ACP_SHOW_TOKEN_USAGE === "false") return;
     const debug = process.env.PI_ACP_DEBUG_TOKEN_USAGE === "true";
     let usage;
@@ -2816,6 +2846,7 @@ ${message}` }
         contextWindow: this.contextWindow
       };
     }
+    if (!canFinish()) return;
     if (debug) {
       this.emit({
         sessionUpdate: "agent_message_chunk",
@@ -2823,11 +2854,12 @@ ${message}` }
 [token debug] contextUsage=${JSON.stringify(usage.raw)}` }
       });
     }
-    const { contextWindow, displayTokens } = usage;
-    this.emitUsageUpdate(displayTokens, contextWindow);
+    const { contextWindow } = usage;
+    const displayTokens = usage.displayTokens ?? this.compactedEstimate ?? null;
+    this.emitUsageUpdate(usage.displayTokens, contextWindow);
     const parts = [];
     if (displayTokens !== null && displayTokens > 0) {
-      parts.push(`${displayTokens.toLocaleString()} tokens`);
+      parts.push(`${usage.displayTokens === null ? "\u2248" : ""}${displayTokens.toLocaleString()} tokens`);
       if (contextWindow) {
         const percent = displayTokens / this.ringSize(contextWindow) * 100;
         parts.push(`${Math.round(percent * 10) / 10}%`);
@@ -3210,6 +3242,7 @@ ${formatAutoRetryMessage(ev)}` }
         break;
       }
       case "agent_start": {
+        this.footerRevision++;
         this.inAgentLoop = true;
         this.backgroundHold = false;
         this.agentRunError = "";
@@ -3236,6 +3269,7 @@ ${formatAutoRetryMessage(ev)}` }
       case "turn_end": {
         this.inferenceStartup = true;
         this.compactedSinceLastStep = false;
+        this.compactedEstimate = void 0;
         this.flushNarratedToolCallGate();
         void this.pushUsageUpdate();
         if (existsSync5(getPlanUsageDir())) void this.pushConfigOptionUpdate();
@@ -3261,21 +3295,7 @@ ${formatAutoRetryMessage(ev)}` }
           });
         }
         this.flushNarratedToolCallGate();
-        const nestedInCommand = this.pendingTurnIsExtensionCommand;
-        this.settledFooter = (async () => {
-          await this.flushEmits();
-          if (existsSync5(getPlanUsageDir())) void this.pushConfigOptionUpdate();
-          if (!nestedInCommand && !turnError && !this.cancelRequested && !this.inAgentLoop && this.extensionStatuses.has(BACKGROUND_JOBS_STATUS_KEY)) {
-            this.backgroundHold = true;
-            this.clearTurnWatchdog();
-            void this.pushUsageUpdate();
-            return;
-          }
-          await this.maybeEmitTokenStats();
-          await this.flushEmits();
-          if (nestedInCommand) return;
-          this.completeTurn(this.cancelRequested ? "cancelled" : turnError ? "error" : "end_turn");
-        })();
+        this.settledFooter = this.finishSettledTurn(this.pendingTurnIsExtensionCommand, turnError);
         break;
       }
       case "extension_error": {
@@ -3348,7 +3368,7 @@ ${message}` }
       else this.extensionStatuses.delete(key);
       if (key === BACKGROUND_JOBS_LIST_STATUS_KEY) this.showBackgroundJobs(text);
       if (key === BACKGROUND_JOBS_STATUS_KEY && !text && this.backgroundHold && !this.inAgentLoop)
-        void this.endBackgroundHold();
+        this.settledFooter = this.finishSettledTurn(false, "");
       return;
     }
     if (method === "notify") {
