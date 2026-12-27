@@ -2508,31 +2508,32 @@ Cursor SDK API key rejected \u2014 retrying (${this.cursorSdkAuthRetries}/${MAX_
     return this.plan;
   }
   startLiveTurnIndicator() {
-    if (this.plan?.length || this.jobEntries.length) return;
+    if (this.plan?.length || this.jobEntries.some((job) => job.status === "in_progress")) return;
     this.liveTurnPlanActive = true;
     this.emit({
       sessionUpdate: "plan",
-      entries: [{ content: "Working\u2026", priority: "medium", status: "in_progress" }]
+      entries: [{ content: "Working\u2026", priority: "medium", status: "in_progress" }, ...this.jobEntries]
     });
   }
   /** Zed's plan panel lists the running background jobs, below the agent's own plan when it has one. */
   showBackgroundJobs(list) {
     const hadJobs = this.jobEntries.length > 0;
     this.jobEntries = (list ?? "").split("\n").map((line) => line.replace(/^•\s*/, "").replaceAll("`", "").trim()).filter(Boolean).map((line) => {
-      const [, name = line, elapsed] = /^(.*) · (\d+[smh](?: \d+m)?)$/.exec(line) ?? [];
-      const content = `\`${name}\` \xB7 running${elapsed ? ` ${elapsed}` : ""}`;
-      return { content, priority: "medium", status: "in_progress" };
+      const [, name = line, server, elapsed] = /^(.*?)( · server)?(?: · (\d+[smh](?: \d+m)?))?$/.exec(line) ?? [];
+      const time = elapsed ? ` ${elapsed}` : "";
+      return server ? { content: `\`${name}\` server \xB7 up${time}`, priority: "medium", status: "pending" } : { content: `\`${name}\` \xB7 running${time}`, priority: "medium", status: "in_progress" };
     });
     if (!this.jobEntries.length && !hadJobs) return;
-    if (this.jobEntries.length) this.liveTurnPlanActive = false;
+    this.liveTurnPlanActive = false;
     const plan = this.plan ?? [];
-    if (!this.jobEntries.length && !plan.length && this.inFlightTurn?.showInClient) this.startLiveTurnIndicator();
+    const jobRunning = this.jobEntries.some((job) => job.status === "in_progress");
+    if (!jobRunning && !plan.length && this.inFlightTurn?.showInClient) this.startLiveTurnIndicator();
     else this.emit({ sessionUpdate: "plan", entries: [...plan, ...this.jobEntries] });
   }
   finishLiveTurnIndicator() {
     if (!this.liveTurnPlanActive) return;
     this.liveTurnPlanActive = false;
-    this.emit({ sessionUpdate: "plan", entries: [] });
+    this.emit({ sessionUpdate: "plan", entries: this.jobEntries });
   }
   // Resolve the current turn and start the next queued one (if any). Shared by the
   // `agent_settled` event and synchronous command turns that produce no agent loop.
