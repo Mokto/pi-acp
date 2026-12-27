@@ -163,6 +163,32 @@ test('PiAcpSession: the plan panel lists every running background job and clears
   assert.equal(footers(), 1)
 })
 
+test('PiAcpSession: a server shows as up without a spinner, below Working… while the agent replies', async () => {
+  const { proc, conn, session, track, plans, result } = setup()
+  track(session.prompt('go', [], { showInClient: true }))
+  setList(proc, '• preview · server · 1h 51m\n• build · 5s')
+  await tick()
+  setList(proc, '• preview · server · 1h 52m')
+  await tick()
+  settle(proc)
+  await tick()
+  assert.deepEqual(plans(), [
+    'Working…',
+    '`preview` server · up 1h 51m,`build` · running 5s',
+    'Working…,`preview` server · up 1h 52m',
+    '`preview` server · up 1h 52m'
+  ])
+  const last = conn.updates
+    .map(u => (u as any).update)
+    .filter(u => u.sessionUpdate === 'plan')
+    .at(-1)
+  assert.equal(last.entries[0].status, 'pending')
+  assert.equal(result(), 'end_turn')
+  setList(proc, undefined)
+  await tick()
+  assert.equal(plans().at(-1), '')
+})
+
 test('PiAcpSession: the job list stays out of the footer text and shows below the agent plan', async () => {
   const { proc, session, track, plans, footerText } = setup()
   track(session.prompt('go'))

@@ -1203,11 +1203,11 @@ export class PiAcpSession {
   }
 
   private startLiveTurnIndicator(): void {
-    if (this.plan?.length || this.jobEntries.length) return
+    if (this.plan?.length || this.jobEntries.some(job => job.status === 'in_progress')) return
     this.liveTurnPlanActive = true
     this.emit({
       sessionUpdate: 'plan',
-      entries: [{ content: 'Working…', priority: 'medium', status: 'in_progress' }]
+      entries: [{ content: 'Working…', priority: 'medium', status: 'in_progress' }, ...this.jobEntries]
     })
   }
 
@@ -1219,22 +1219,25 @@ export class PiAcpSession {
       .map(line => line.replace(/^•\s*/, '').replaceAll('`', '').trim())
       .filter(Boolean)
       .map(line => {
-        // bash-background appends how long the job has run: `name · 4m`.
-        const [, name = line, elapsed] = /^(.*) · (\d+[smh](?: \d+m)?)$/.exec(line) ?? []
-        const content = `\`${name}\` · running${elapsed ? ` ${elapsed}` : ''}`
-        return { content, priority: 'medium', status: 'in_progress' }
+        // bash-background sends `name · 4m`, or `name · server · 4m` for a job that runs until it is stopped.
+        const [, name = line, server, elapsed] = /^(.*?)( · server)?(?: · (\d+[smh](?: \d+m)?))?$/.exec(line) ?? []
+        const time = elapsed ? ` ${elapsed}` : ''
+        return server
+          ? { content: `\`${name}\` server · up${time}`, priority: 'medium', status: 'pending' }
+          : { content: `\`${name}\` · running${time}`, priority: 'medium', status: 'in_progress' }
       })
     if (!this.jobEntries.length && !hadJobs) return
-    if (this.jobEntries.length) this.liveTurnPlanActive = false
+    this.liveTurnPlanActive = false
     const plan = this.plan ?? []
-    if (!this.jobEntries.length && !plan.length && this.inFlightTurn?.showInClient) this.startLiveTurnIndicator()
+    const jobRunning = this.jobEntries.some(job => job.status === 'in_progress')
+    if (!jobRunning && !plan.length && this.inFlightTurn?.showInClient) this.startLiveTurnIndicator()
     else this.emit({ sessionUpdate: 'plan', entries: [...plan, ...this.jobEntries] })
   }
 
   private finishLiveTurnIndicator(): void {
     if (!this.liveTurnPlanActive) return
     this.liveTurnPlanActive = false
-    this.emit({ sessionUpdate: 'plan', entries: [] })
+    this.emit({ sessionUpdate: 'plan', entries: this.jobEntries })
   }
 
   // Resolve the current turn and start the next queued one (if any). Shared by the
