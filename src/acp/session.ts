@@ -15,7 +15,7 @@ import { RequestError } from '@agentclientprotocol/sdk'
 import type { AcpClient } from './client.js'
 import { execFile } from 'node:child_process'
 import { existsSync, readFileSync } from 'node:fs'
-import { basename, isAbsolute, relative, resolve as resolvePath } from 'node:path'
+import { basename, isAbsolute, relative, resolve as resolvePath, sep } from 'node:path'
 import { promisify } from 'node:util'
 import { PiRpcProcess, PiRpcSpawnError, type PiRpcEvent } from '../pi-rpc/process.js'
 import type { SparePi } from '../pi-rpc/spare.js'
@@ -243,6 +243,10 @@ function toToolCallLocations(
   if (!path) return undefined
 
   const resolvedPath = isAbsolute(path) ? path : resolvePath(cwd, path)
+  // Zed opens a location outside the project as a new watched worktree and keeps it while the thread is
+  // loaded; thousands of them freeze it on every filesystem rescan.
+  const fromCwd = relative(cwd, resolvedPath)
+  if (fromCwd === '..' || fromCwd.startsWith(`..${sep}`) || isAbsolute(fromCwd)) return undefined
   return [{ path: resolvedPath, ...(typeof line === 'number' ? { line } : {}) }]
 }
 

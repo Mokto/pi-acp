@@ -392,6 +392,32 @@ test('PiAcpSession: emits tool_call + tool_call_update + completes', async () =>
   assert.equal((conn.updates[2]!.update as any).rawOutput, undefined)
 })
 
+test('PiAcpSession: omits tool locations for files outside the session cwd', async () => {
+  const conn = new FakeAgentSideConnection()
+  const proc = new FakePiRpcProcess()
+
+  new PiAcpSession({
+    sessionId: 's1',
+    cwd: '/repo',
+    mcpServers: [],
+    proc: proc as any,
+    conn: asAgentConn(conn),
+    fileCommands: []
+  })
+
+  const paths = ['/tmp/scratch.txt', '../sibling/a.ts', '/repo-2/a.ts', '..notes.md']
+  for (const [i, path] of paths.entries()) {
+    proc.emit({ type: 'tool_execution_start', toolCallId: `t${i}`, toolName: 'read', args: { path } })
+  }
+
+  await new Promise(r => setTimeout(r, 0))
+
+  assert.deepEqual(
+    conn.updates.map(u => (u.update as any).locations),
+    [undefined, undefined, undefined, [{ path: '/repo/..notes.md' }]]
+  )
+})
+
 test('PiAcpSession: emits tool locations from pi path args', async () => {
   const conn = new FakeAgentSideConnection()
   const proc = new FakePiRpcProcess()
@@ -949,7 +975,7 @@ test('PiAcpSession: emits streamed tool locations from pi path args', async () =
       toolCall: {
         id: 't1',
         name: 'write',
-        arguments: { path: '/tmp/test.txt', content: 'hello' }
+        arguments: { path: 'test.txt', content: 'hello' }
       }
     }
   })
@@ -958,7 +984,7 @@ test('PiAcpSession: emits streamed tool locations from pi path args', async () =
 
   assert.equal(conn.updates.length, 1)
   assert.equal(conn.updates[0]!.update.sessionUpdate, 'tool_call')
-  assert.deepEqual((conn.updates[0]!.update as any).locations, [{ path: '/tmp/test.txt' }])
+  assert.deepEqual((conn.updates[0]!.update as any).locations, [{ path: join(process.cwd(), 'test.txt') }])
 })
 
 test('PiAcpSession: shows a tool card as soon as pi starts streaming the call, and names its file once, when the path arrives', async () => {
