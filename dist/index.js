@@ -373,7 +373,7 @@ var PiRpcProcess = class _PiRpcProcess {
     const child = spawn2(cmd, args, {
       cwd: params.cwd,
       stdio: "pipe",
-      env: params.summaryWriter ? process.env : { ...process.env, PI_ACP_COMPACTION_HANDOFF_DIR: getPiAcpCompactionDir() },
+      env: params.summaryWriter ? process.env : { ...process.env, PI_ACP_COMPACTION_HANDOFF_DIR: getPiAcpCompactionDir(), PI_ACP_JOB_FILES: "1" },
       shell: shouldUseShellForPiCommand(cmd)
     });
     try {
@@ -2520,10 +2520,12 @@ Cursor SDK API key rejected \u2014 retrying (${this.cursorSdkAuthRetries}/${MAX_
   /** Zed's plan panel lists the running background jobs, below the agent's own plan when it has one. */
   showBackgroundJobs(list) {
     const hadJobs = this.jobEntries.length > 0;
-    this.jobEntries = (list ?? "").split("\n").map((line) => line.replace(/^•\s*/, "").replaceAll("`", "").trim()).filter(Boolean).map((line) => {
+    this.jobEntries = (list ?? "").split("\n").map((line) => line.replace(/^•\s*/, "").replaceAll("`", "").trim()).filter(Boolean).map((entry) => {
+      const [line = entry, file] = entry.split("	");
       const [, name = line, server, elapsed] = /^(.*?)( · server)?(?: · (\d+[smh](?: \d+m)?))?$/.exec(line) ?? [];
       const time = elapsed ? ` ${elapsed}` : "";
-      return server ? { content: `\`${name}\` server \xB7 up${time}`, priority: "medium", status: "pending" } : { content: `\`${name}\` \xB7 running${time}`, priority: "medium", status: "in_progress" };
+      const label = file ? `[\`${name}\`](<zed://file${encodeURI(file)}>)` : `\`${name}\``;
+      return server ? { content: `${label} server \xB7 up${time}`, priority: "medium", status: "pending" } : { content: `${label} \xB7 running${time}`, priority: "medium", status: "in_progress" };
     });
     if (!this.jobEntries.length && !hadJobs) return;
     this.liveTurnPlanActive = false;
