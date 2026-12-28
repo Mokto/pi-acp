@@ -201,7 +201,7 @@ function terminalAuthLaunchSpec() {
 import { RequestError as RequestError2 } from "@agentclientprotocol/sdk";
 import { execFile as execFile2 } from "child_process";
 import { existsSync as existsSync5, readFileSync as readFileSync6 } from "fs";
-import { basename as basename3, isAbsolute as isAbsolute2, relative, resolve as resolvePath } from "path";
+import { basename as basename3, isAbsolute as isAbsolute2, relative, resolve as resolvePath, sep } from "path";
 import { promisify } from "util";
 
 // src/pi-rpc/process.ts
@@ -1754,6 +1754,8 @@ function toToolCallLocations(toolName, args, cwd, line) {
   const path = getToolPath(toolName, args);
   if (!path) return void 0;
   const resolvedPath = isAbsolute2(path) ? path : resolvePath(cwd, path);
+  const fromCwd = relative(cwd, resolvedPath);
+  if (fromCwd === ".." || fromCwd.startsWith(`..${sep}`) || isAbsolute2(fromCwd)) return void 0;
   return [{ path: resolvedPath, ...typeof line === "number" ? { line } : {} }];
 }
 var SessionManager = class {
