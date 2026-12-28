@@ -243,7 +243,7 @@ export class PiRpcProcess {
       stdio: 'pipe',
       env: params.summaryWriter
         ? process.env
-        : { ...process.env, PI_ACP_COMPACTION_HANDOFF_DIR: getPiAcpCompactionDir() },
+        : { ...process.env, PI_ACP_COMPACTION_HANDOFF_DIR: getPiAcpCompactionDir(), PI_ACP_JOB_FILES: '1' },
       shell: shouldUseShellForPiCommand(cmd)
     })
 

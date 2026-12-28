@@ -163,6 +163,18 @@ test('PiAcpSession: the plan panel lists every running background job and clears
   assert.equal(footers(), 1)
 })
 
+test('PiAcpSession: a job with a details file links its name to that file in Zed', async () => {
+  const { proc, session, track, plans } = setup()
+  track(session.prompt('go'))
+  setList(proc, '• wait [run] · 11m\t/tmp/my jobs/wait-proc_1.log\n• dev · server · 5s\t/tmp/dev.log')
+  await tick()
+  assert.equal(
+    plans().at(-1),
+    '[`wait [run]`](<zed://file/tmp/my%20jobs/wait-proc_1.log>) · running 11m,[`dev`](<zed://file/tmp/dev.log>) server · up 5s'
+  )
+  settle(proc)
+})
+
 test('PiAcpSession: a server shows as up without a spinner, below Working… while the agent replies', async () => {
   const { proc, conn, session, track, plans, result } = setup()
   track(session.prompt('go', [], { showInClient: true }))

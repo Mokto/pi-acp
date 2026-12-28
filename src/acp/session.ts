@@ -101,7 +101,8 @@ const PROMPT_CACHE_MS = 60 * 60_000
 const HELD_MESSAGE_WAIT_MS = 3 * 60_000
 // Set by the team's bash-background extension while a background job the agent waits on runs.
 const BACKGROUND_JOBS_STATUS_KEY = 'background-jobs'
-// Set by the same extension to every running job's name, one `• name` line each.
+// Set by the same extension to every running job's name, one `• name` line each. With PI_ACP_JOB_FILES
+// set (process.ts), a line can end with a tab and the path of a file with the job's command and output.
 const BACKGROUND_JOBS_LIST_STATUS_KEY = 'background-jobs-list'
 const IDLE_COMPACTION_MIN_TOKENS = 150_000
 const MAX_CURSOR_SDK_AUTH_RETRIES = 2
@@ -1222,13 +1223,16 @@ export class PiAcpSession {
       .split('\n')
       .map(line => line.replace(/^•\s*/, '').replaceAll('`', '').trim())
       .filter(Boolean)
-      .map(line => {
+      .map(entry => {
+        const [line = entry, file] = entry.split('\t')
         // bash-background sends `name · 4m`, or `name · server · 4m` for a job that runs until it is stopped.
         const [, name = line, server, elapsed] = /^(.*?)( · server)?(?: · (\d+[smh](?: \d+m)?))?$/.exec(line) ?? []
         const time = elapsed ? ` ${elapsed}` : ''
+        // Zed hands a plan link to the OS, so only its own scheme opens the file in Zed.
+        const label = file ? `[\`${name}\`](<zed://file${encodeURI(file)}>)` : `\`${name}\``
         return server
-          ? { content: `\`${name}\` server · up${time}`, priority: 'medium', status: 'pending' }
-          : { content: `\`${name}\` · running${time}`, priority: 'medium', status: 'in_progress' }
+          ? { content: `${label} server · up${time}`, priority: 'medium', status: 'pending' }
+          : { content: `${label} · running${time}`, priority: 'medium', status: 'in_progress' }
       })
     if (!this.jobEntries.length && !hadJobs) return
     this.liveTurnPlanActive = false
