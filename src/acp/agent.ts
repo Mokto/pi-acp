@@ -69,6 +69,7 @@ import {
   MODEL_CONFIG_ID,
   THINKING_CONFIG_ID
 } from './translate/config-options.js'
+import { BACKGROUND_JOBS_CONFIG_ID } from './translate/background-jobs.js'
 import { buildPlanUsageOption, PLAN_USAGE_CONFIG_ID, pickPlanUsageRow, readPlanUsage } from './translate/plan-usage.js'
 import { promptToPiMessage } from './translate/prompt.js'
 import { providerDisplayName } from './translate/provider-name.js'
@@ -1529,7 +1530,7 @@ export class PiAcpAgent {
       models,
       modes: thinking,
       configOptions: session.configOptionsSent(
-        buildSessionConfigOptions(models, thinking, readPlanUsage(), session.compactAt)
+        session.withDeferredConfig(buildSessionConfigOptions(models, thinking, readPlanUsage(), session.compactAt))
       ),
       _meta: {
         piAcp: {
@@ -1588,6 +1589,9 @@ export class PiAcpAgent {
       case PLAN_USAGE_CONFIG_ID:
         pickPlanUsageRow(String(params.value))
         this.sessions.pushConfigOptionUpdates()
+        break
+      case BACKGROUND_JOBS_CONFIG_ID:
+        await session.stopBackgroundJobs(String(params.value))
         break
       case COMPACT_AT_CONFIG_ID:
         session.setCompactAt(String(params.value))
