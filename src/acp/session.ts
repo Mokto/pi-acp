@@ -44,6 +44,12 @@ import { withTimeout } from './timeout.js'
 import { getAutoCompactionPoint, getToolKinds } from './pi-settings.js'
 import { BackgroundCompaction, type SessionFileInfo, type SummaryWriter } from './background-compaction.js'
 import { PLAN_TOOL, planEntries } from './translate/plan.js'
+import {
+  BACKGROUND_JOBS_CONFIG_ID,
+  type BackgroundJob,
+  buildBackgroundJobsOption,
+  STOP_ALL_JOBS
+} from './translate/background-jobs.js'
 
 type SessionCreateParams = {
   cwd: string
@@ -102,7 +108,7 @@ const HELD_MESSAGE_WAIT_MS = 3 * 60_000
 // Set by the team's bash-background extension while a background job the agent waits on runs.
 const BACKGROUND_JOBS_STATUS_KEY = 'background-jobs'
 // Set by the same extension to every running job's name, one `• name` line each. With PI_ACP_JOB_FILES
-// set (process.ts), a line can end with a tab and the path of a file with the job's command and output.
+// set (process.ts), a line can end with a tab and the path of a file with the job's command and output, then a tab and the job's id.
 const BACKGROUND_JOBS_LIST_STATUS_KEY = 'background-jobs-list'
 const IDLE_COMPACTION_MIN_TOKENS = 150_000
 const MAX_CURSOR_SDK_AUTH_RETRIES = 2
@@ -476,6 +482,7 @@ export class PiAcpSession {
   // (activity bar). Skipped while the agent's own plan is showing, which it would overwrite.
   private liveTurnPlanActive = false
   private jobEntries: PlanEntry[] = []
+  private jobs: BackgroundJob[] = []
 
   private plan: PlanEntry[] | null = null
   private planToolCallIds = new Set<string>()
@@ -784,12 +791,31 @@ export class PiAcpSession {
       [MODEL_CONFIG_ID]: this.deferredModel && `${this.deferredModel.provider}/${this.deferredModel.modelId}`,
       [THINKING_CONFIG_ID]: this.deferredThinkingLevel
     }
-    return options.map(o => {
-      const value = deferred[o.id]
-      if (!value || o.type !== 'select') return o
-      const listed = o.options.some(x => ('value' in x ? x.value === value : x.options.some(y => y.value === value)))
-      return listed ? { ...o, currentValue: value } : o
-    })
+    return options
+      .map(o => {
+        const value = deferred[o.id]
+        if (!value || o.type !== 'select') return o
+        const listed = o.options.some(x => ('value' in x ? x.value === value : x.options.some(y => y.value === value)))
+        return listed ? { ...o, currentValue: value } : o
+      })
+      .concat(buildBackgroundJobsOption(this.jobs) ?? [])
+  }
+
+  /** Runs outside the turn: Zed queues a typed `/stop-jobs` until the turn the job holds open ends. */
+  async stopBackgroundJobs(value: string): Promise<void> {
+    // Zed can replay a saved pick, so a job that isn't running is ignored.
+    if (value === STOP_ALL_JOBS && this.jobs.length) await this.proc.prompt('/stop-jobs')
+    else if (this.jobs.some(job => job.id === value)) await this.proc.prompt(`/stop-jobs ${value}`)
+  }
+
+  // Edits the options Zed already has instead of asking pi, which may be dead.
+  private setJobs(jobs: BackgroundJob[]): void {
+    if (JSON.stringify(jobs) === JSON.stringify(this.jobs)) return
+    this.jobs = jobs
+    if (!this.sentConfigOptions) return
+    const sent = JSON.parse(this.sentConfigOptions) as SessionConfigOption[]
+    const configOptions = this.withDeferredConfig(sent.filter(o => o.id !== BACKGROUND_JOBS_CONFIG_ID))
+    this.emit({ sessionUpdate: 'config_option_update', configOptions: this.configOptionsSent(configOptions) })
   }
 
   private emit(update: SessionUpdate): void {
@@ -1001,6 +1027,7 @@ export class PiAcpSession {
     this.footerRevision++
     if (this.jobEntries.length) {
       this.jobEntries = []
+      this.setJobs([])
       this.emit({ sessionUpdate: 'plan', entries: this.plan ?? [] })
     }
 
@@ -1219,14 +1246,16 @@ export class PiAcpSession {
   /** Zed's plan panel lists the running background jobs, below the agent's own plan when it has one. */
   private showBackgroundJobs(list: string | null | undefined): void {
     const hadJobs = this.jobEntries.length > 0
+    const jobs: BackgroundJob[] = []
     this.jobEntries = (list ?? '')
       .split('\n')
       .map(line => line.replace(/^•\s*/, '').replaceAll('`', '').trim())
       .filter(Boolean)
       .map(entry => {
-        const [line = entry, file] = entry.split('\t')
+        const [line = entry, file, id] = entry.split('\t')
         // bash-background sends `name · 4m`, or `name · server · 4m` for a job that runs until it is stopped.
         const [, name = line, server, elapsed] = /^(.*?)( · server)?(?: · (\d+[smh](?: \d+m)?))?$/.exec(line) ?? []
+        if (id) jobs.push({ id, name })
         const time = elapsed ? ` ${elapsed}` : ''
         // Zed hands a plan link to the OS, so only its own scheme opens the file in Zed.
         const label = file ? `[\`${name}\`](<zed://file${encodeURI(file)}>)` : `\`${name}\``
@@ -1234,6 +1263,7 @@ export class PiAcpSession {
           ? { content: `${label} server · up${time}`, priority: 'medium', status: 'pending' }
           : { content: `${label} · running${time}`, priority: 'medium', status: 'in_progress' }
       })
+    this.setJobs(jobs)
     if (!this.jobEntries.length && !hadJobs) return
     this.liveTurnPlanActive = false
     const plan = this.plan ?? []

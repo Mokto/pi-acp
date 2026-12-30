@@ -266,3 +266,42 @@ test('PiAcpSession: the job list clears when pi dies, while held or idle', async
     assert.equal(plans().at(-1), 'keep', `held=${held}`)
   }
 })
+
+test('PiAcpSession: running jobs get a dropdown that stops them mid-turn', async () => {
+  const { proc, conn, session, track, result } = setup()
+  const sent = () => conn.updates.map(u => (u as any).update).filter(u => u.sessionUpdate === 'config_option_update')
+  const names = () =>
+    sent()
+      .at(-1)
+      .configOptions.find((o: any) => o.id === 'background_jobs')
+      ?.options.flatMap((g: any) => g.options.map((o: any) => o.name))
+  session.configOptionsSent([])
+  track(session.prompt('go'))
+  setStatus(proc, '1 background job running')
+  setList(proc, '• build · 5s\t/tmp/b.log\tproc_1')
+  settle(proc)
+  await tick()
+  assert.deepEqual(names(), ['1 job', 'build'])
+
+  setList(proc, '• build · 6s\t/tmp/b.log\tproc_1')
+  await tick()
+  assert.equal(sent().length, 1, 'elapsed time alone must not close an open dropdown')
+
+  setList(proc, '• build · 7s\t/tmp/b.log\tproc_1\n• dev · server · 1s\t/tmp/d.log\tproc_2')
+  await tick()
+  assert.deepEqual(names(), ['2 jobs', 'build', 'dev', 'All jobs'])
+
+  proc.prompts.length = 0
+  for (const value of ['running', 'proc_gone', 'proc_2', 'all']) await session.stopBackgroundJobs(value)
+  assert.deepEqual(
+    proc.prompts.map(p => p.message),
+    ['/stop-jobs proc_2', '/stop-jobs']
+  )
+  assert.equal(result(), undefined)
+
+  proc.emitExit(null, 'SIGKILL')
+  await tick()
+  assert.equal(names(), undefined)
+  await session.stopBackgroundJobs('all')
+  assert.equal(proc.prompts.length, 2)
+})
