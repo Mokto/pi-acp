@@ -1650,6 +1650,40 @@ function latestPlanEntries(messages) {
   return null;
 }
 
+// src/acp/translate/background-jobs.ts
+var BACKGROUND_JOBS_CONFIG_ID = "background_jobs";
+var STOP_ALL_JOBS = "all";
+var RUNNING = "running";
+function buildBackgroundJobsOption(jobs) {
+  if (!jobs.length) return null;
+  const stop = jobs.map(({ id, name }) => ({ value: id, name, description: `Stops ${name}.` }));
+  if (jobs.length > 1)
+    stop.push({ value: STOP_ALL_JOBS, name: "All jobs", description: "Stops every background job in this thread." });
+  return {
+    type: "select",
+    id: BACKGROUND_JOBS_CONFIG_ID,
+    name: "Background jobs",
+    // Not a speed: takes Zed's empty speed slot so it stays in the composer bar (AGENTS.md#client-information).
+    category: "speed",
+    description: "Background jobs running in this thread. Pick one to stop it.",
+    currentValue: RUNNING,
+    options: [
+      {
+        group: RUNNING,
+        name: "Running",
+        options: [
+          {
+            value: RUNNING,
+            name: jobs.length === 1 ? "1 job" : `${jobs.length} jobs`,
+            description: "Leaves every job running."
+          }
+        ]
+      },
+      { group: "stop", name: "Stop", options: stop }
+    ]
+  };
+}
+
 // src/acp/session.ts
 var DEFAULT_TURN_INACTIVITY_MS = 60 * 6e4;
 var DEFAULT_INFERENCE_STARTUP_MS = 5 * 6e4;
@@ -1953,6 +1987,7 @@ var PiAcpSession = class _PiAcpSession {
   // (activity bar). Skipped while the agent's own plan is showing, which it would overwrite.
   liveTurnPlanActive = false;
   jobEntries = [];
+  jobs = [];
   plan = null;
   planToolCallIds = /* @__PURE__ */ new Set();
   // True while the in-flight turn is a recognised extension command (e.g. /trip-plan).
@@ -2181,7 +2216,21 @@ var PiAcpSession = class _PiAcpSession {
       if (!value || o.type !== "select") return o;
       const listed = o.options.some((x) => "value" in x ? x.value === value : x.options.some((y) => y.value === value));
       return listed ? { ...o, currentValue: value } : o;
-    });
+    }).concat(buildBackgroundJobsOption(this.jobs) ?? []);
+  }
+  /** Runs outside the turn: Zed queues a typed `/stop-jobs` until the turn the job holds open ends. */
+  async stopBackgroundJobs(value) {
+    if (value === STOP_ALL_JOBS && this.jobs.length) await this.proc.prompt("/stop-jobs");
+    else if (this.jobs.some((job) => job.id === value)) await this.proc.prompt(`/stop-jobs ${value}`);
+  }
+  // Edits the options Zed already has instead of asking pi, which may be dead.
+  setJobs(jobs) {
+    if (JSON.stringify(jobs) === JSON.stringify(this.jobs)) return;
+    this.jobs = jobs;
+    if (!this.sentConfigOptions) return;
+    const sent = JSON.parse(this.sentConfigOptions);
+    const configOptions = this.withDeferredConfig(sent.filter((o) => o.id !== BACKGROUND_JOBS_CONFIG_ID));
+    this.emit({ sessionUpdate: "config_option_update", configOptions: this.configOptionsSent(configOptions) });
   }
   emit(update) {
     if (update.sessionUpdate === "agent_message_chunk") this.replyEndsInText = true;
@@ -2342,6 +2391,7 @@ var PiAcpSession = class _PiAcpSession {
     this.footerRevision++;
     if (this.jobEntries.length) {
       this.jobEntries = [];
+      this.setJobs([]);
       this.emit({ sessionUpdate: "plan", entries: this.plan ?? [] });
     }
     if (!this.pendingTurn) {
@@ -2520,13 +2570,16 @@ Cursor SDK API key rejected \u2014 retrying (${this.cursorSdkAuthRetries}/${MAX_
   /** Zed's plan panel lists the running background jobs, below the agent's own plan when it has one. */
   showBackgroundJobs(list) {
     const hadJobs = this.jobEntries.length > 0;
+    const jobs = [];
     this.jobEntries = (list ?? "").split("\n").map((line) => line.replace(/^•\s*/, "").replaceAll("`", "").trim()).filter(Boolean).map((entry) => {
-      const [line = entry, file] = entry.split("	");
+      const [line = entry, file, id] = entry.split("	");
       const [, name = line, server, elapsed] = /^(.*?)( · server)?(?: · (\d+[smh](?: \d+m)?))?$/.exec(line) ?? [];
+      if (id) jobs.push({ id, name });
       const time = elapsed ? ` ${elapsed}` : "";
       const label = file ? `[\`${name}\`](<zed://file${encodeURI(file)}>)` : `\`${name}\``;
       return server ? { content: `${label} server \xB7 up${time}`, priority: "medium", status: "pending" } : { content: `${label} \xB7 running${time}`, priority: "medium", status: "in_progress" };
     });
+    this.setJobs(jobs);
     if (!this.jobEntries.length && !hadJobs) return;
     this.liveTurnPlanActive = false;
     const plan = this.plan ?? [];
@@ -5746,7 +5799,7 @@ ${JSON.stringify(stats, null, 2)}`;
       models,
       modes: thinking,
       configOptions: session.configOptionsSent(
-        buildSessionConfigOptions(models, thinking, readPlanUsage(), session.compactAt)
+        session.withDeferredConfig(buildSessionConfigOptions(models, thinking, readPlanUsage(), session.compactAt))
       ),
       _meta: {
         piAcp: {
@@ -5795,6 +5848,9 @@ ${JSON.stringify(stats, null, 2)}`;
       case PLAN_USAGE_CONFIG_ID:
         pickPlanUsageRow(String(params.value));
         this.sessions.pushConfigOptionUpdates();
+        break;
+      case BACKGROUND_JOBS_CONFIG_ID:
+        await session.stopBackgroundJobs(String(params.value));
         break;
       case COMPACT_AT_CONFIG_ID:
         session.setCompactAt(String(params.value));
